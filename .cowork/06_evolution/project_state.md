@@ -18,8 +18,8 @@
 | 협업 실행 모드 | solo |
 | 현재 Phase | **Evolve** — v1.4.0 Marketplace·GitHub Release 게시 완료(2026-11-19, #024) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
-| 활성 Milestone | **MS-024** VS 솔루션 멤버를 솔루션 문맥에서 빌드(v1.5.0) — Planned, 계획 승인 대기 |
-| 활성 Task | **TASK-074~078** Planned(MS-024) |
+| 활성 Milestone | **MS-024** VS 솔루션 멤버를 솔루션 문맥에서 빌드(v1.5.0) — **Review**, 게시만 남음(Human 확인 대기) |
+| 활성 Task | TASK-074~077 Done · **TASK-078 Review**(게시 대기) |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
@@ -27,7 +27,7 @@
 | 마지막 갱신일 | 2026-11-27 |
 | 마지막 갱신자 | AI |
 | 참조 세션 로그 | session_2026-11-27_025.md |
-| 최신 배포 | **v1.4.0 Marketplace·GitHub Release 완료**(2026-11-19). 리뷰 이월 18건(Node 인자 보안 · CMake 플랫폼별 빌드 폴더 · 멀티루트 id · 빌드 이벤트 정책). VSIX 262.85 KB |
+| 최신 배포 | **v1.4.0 Marketplace·GitHub Release 완료**(2026-11-19). **v1.5.0 패키징 완료 · 미게시**(`release/devswitcher-tools-1.5.0.vsix` 266.13 KB, 브랜치 `feature/ms-024-vs-solution-context`, EV-029) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
 - `팀 구성`: `1인` / `확정팀` / `사전배분`
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #025 (2026-11-27): MS-024 구현 완료 · v1.5.0 패키징(미게시).** VS 실사용 제보(멤버 단독 빌드 시 `$(SolutionName)` 미정의)를 증상 수정하다 Human 지적으로 근본 수정으로 전환 — INT-003(유지보수) 신설, ADR-026: 멤버는 솔루션을 거쳐 빌드(`MSBuild <sln> /t:<타깃>`), 칩=솔루션 구성, 경로 평가만 솔루션 문맥 재현, `ChipItem.aliases`로 저장 선택 이전, MSBuild 속성 입력. MSBuild 18 metaproj 실측(타깃 이름 · .slnx 대응 · MSB4057 · `:Clean`이 의존까지 정리). unit 446 · 통합 단일 35 · 멀티루트 4. 낡은 기록 정리(MS-014/018 Done · MS-023 행 소급).
 - **세션 #024 (2026-11-19): v1.4.0 게시 완료.** Human 일괄 리뷰 → 결정 3건 권고대로 승인(v1.4.0 · Node 셸 고정 ADR-023 · 빌드 이벤트 정책). `fix/review-backlog` main FF(`92dac37`) · 태그 · GitHub Release · Marketplace. unit 428 · 통합 단일 15 + 멀티루트 3 · 격리 설치 스모크(EV-028). v1.3.3 프리셋 수정은 Human이 회사 레포에서 실사용 확인. 배포 후 미확인 5건을 통합 테스트로 해소(VS Clean 실 MSBuild · 멀티루트 상태 이전 · 빌드 이벤트 정책 · 설정 패널 입력 보존 헤드리스 Chrome · 가져오기 QuickPick) → 통합 단일 24 + 멀티루트 4. 확인 주체 정정(회사 밖 언어·UI 확인은 AI 몫) · 공유 데스크톱 SendKeys 사고(안티패턴 #24) · `.claude/settings.json` 허용 목록.
 - **세션 #023 (2026-11-18): v1.3.3 게시 + 리뷰 이월 R-1~R-5 처리(미배포).** 후반: Node 인자 `a|b` 명령 주입을 3셸 실측으로 확인해 셸 고정+자체 이스케이프(ADR-023), CMake 칩 조회 문맥·플랫폼별 빌드 폴더(ADR-024), 멀티루트 폴더 접두 id·상태 자동 이전(ADR-025), 어댑터·core·UI 소결함 11건. unit 428·통합 단일 15+멀티루트 3(신설). 처리 리포트 `members/Seunghyun/workspace/report_2026-11-18_review-backlog.md`. 전반: v1.3.3 게시 완료. 실사용 제보(공유 프리셋 파일만 include하는 모듈이 프리셋 0개 → `cmake -S . -B build`로 추락)를 cmake 규약대로 해석하도록 수정(TASK-067, 실제 cmake 4.4와 목록·순서·binaryDir 대조 일치). 이어 독립 리뷰 3영역 36건 중 18건 반영(TASK-068) — 매니페스트 저장 시 캐시 무효화, 소스 포함 폴더 삭제 거부, 그룹 형제 정리, Clean 무구성, CMake 재구성·`-B`, Cargo example·멤버 캐시, Go `-e`, Python venv, Run args, 프로필 검증, ::1 준비 감지, Stop. unit 404·통합 11. 이월 R-1~R-5.
 - **세션 #022 (2026-09-20): TASK-066 Done, v1.3.2 게시 완료.** Windows Cargo metadata의 D:/d: 혼재로 같은 프로젝트가 중복 표시되는 결함 재현·수정. Uri.fsPath로 비교 키만 통일, 원본 실행 경로·프로젝트 ID 유지. unit 384·통합 9 Pass(POSIX 전용 1 skip), lint·check-types·VSIX 격리 설치 Pass. main/태그 push·GitHub Release·Marketplace 게시 완료. 최초 PAT 실패는 Human의 기존 자격 증명 저장소→새 저장소 복사 후 재시도 성공으로 해소.
@@ -50,8 +51,8 @@
 
 ### 현재 작업 스트림
 
-- **MS-024**(INT-003, ADR-026): VS 제보(멤버 단독 빌드 시 `$(SolutionName)` 미정의)를 근본 수정 — 멤버는 솔루션을 거쳐 빌드. 계획 승인 대기.
-- 작업 트리: 낡은 기록 정리 + 증상 수정 단계 코드(솔루션 매크로 · MSBuild 속성 입력, unit 430) 미커밋. 매크로 코드는 실행 경로 평가에 재사용.
+- **MS-024**(INT-003, ADR-026): 구현 · 검증 · 문서 · VSIX 완료(EV-029). 남은 것 = 게시(main 병합 · 태그 · GitHub Release · Marketplace) — Human 확인 대기.
+- 브랜치 `feature/ms-024-vs-solution-context`: 계획 `7053e9d` · 구현 `6a2b00c` · 릴리즈 문서 커밋. main 미병합 · 미푸시.
 
 ---
 
@@ -60,8 +61,8 @@
 
 | Task ID | 제목 | 담당 | 상태 | 마지막 갱신일 | 다음 액션 |
 |---------|------|------|------|---------------|-----------|
-| TASK-074 | 솔루션 구조 해석 (타깃 이름 · 구성 대응, 실측) | AI | Planned | 2026-11-27 | MS-024 계획 승인 후 착수 — metaproj 실측부터 |
-| TASK-077 | MSBuild 속성 자유 입력 (탈출구) | AI | Planned | 2026-11-27 | 코드 작성됨(미커밋) — TASK-075 인자 구조에 연결 |
+| TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | AI | Review | 2026-11-27 | Human 확인 후 main FF · `v1.5.0` 태그 push · GitHub Release(VSIX 첨부) · `vsce publish` |
+| — | (TASK-074~077 Done — EV-029) | — | — | — | — |
 
 > 과거 완료 Task 상세는 task_registry 및 state_archive.md의 #022 하베스트 참조.
 
@@ -72,7 +73,7 @@
 
 ## 다음 시작점
 
-1. MS-024 계획(`04_implementation/milestones/MS-024.md`) 승인 → TASK-074(솔루션 구조 해석 · metaproj 실측)부터.
+1. v1.5.0 게시(Human 확인 후): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `npm run package:vsix` 산출물로 `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
 2. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -279,7 +280,7 @@
 | Milestone | MS-018 | Run Group 준비 감지 (v0.8.0) | Done | **v0.8.0 배포(세션 #014, ADR-018).** 아래 원래 계획 문구는 기록용 — D-21 4단계(v1.0.0 마지막 기능). TASK-039 승격(포트/헬스체크) |
 | Milestone | MS-019 | 원격 디버그 타깃 (INT-002) | Deferred | **INT-002 소속(D-22)·v1.0.0 이후** — v1.1.0 후보. 로컬 빌드+원격 실행/어태치. 착수 시 ADR |
 | Milestone | MS-020 | 크로스 컴파일 (도커) (INT-002) | Deferred | **INT-002 소속(D-22)·v1.0.0 이후** — v1.2.0 후보. 아키텍처 칩 확장·도커 타깃 빌드. 착수 시 ADR |
-| Milestone | MS-024 | VS 솔루션 멤버를 솔루션 문맥에서 빌드 (v1.5.0) | Planned | INT-003 · ADR-026 · TASK-074~078. 계획 `milestones/MS-024.md` |
+| Milestone | MS-024 | VS 솔루션 멤버를 솔루션 문맥에서 빌드 (v1.5.0) | Review | INT-003 · ADR-026 · TASK-074~078. 구현 · 검증(EV-029) 완료, 게시 대기 |
 | Release | v0.1.0 | `devswitcher-tools-0.1.0.vsix` | Superseded | 최초 개인 릴리즈 |
 | Release | v0.2.0 | `devswitcher-tools-0.2.0.vsix` | Superseded | F20 마법사 + features/untrusted 수정 |
 | Release | v0.7.0 | `devswitcher-tools-0.7.0.vsix` | Done | **키보드 단축키(MS-017)** — Ctrl+Alt+B/R/S/D/P/G/, 기본 키·General 탭 딥링크·`devSwitcher.stop`(태스크+디버그세션)·상태바 Stop 버튼. 13파일 241.55KB. 설치 스모크(`@0.7.0`). F5 통과·unit 235·통합 16커맨드. main FF·`v0.7.0` 태그·origin push·브랜치 삭제 |

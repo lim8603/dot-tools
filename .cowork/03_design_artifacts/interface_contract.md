@@ -36,6 +36,8 @@ export interface ChipItem {
   label: string;
   description?: string;   // QuickPick 우측 설명
   detail?: string;        // QuickPick 하단 상세
+  secondary?: boolean;    // 보조 토글을 켜야 보임(미설치 타깃 등, §13.4)
+  aliases?: string[];     // 이 항목을 가리키던 예전 id. 저장값이 별칭이면 reconcile이 버리지 않고 이 id로 바꾼다(profile이면 오버레이도 이동). ADR-026 — VS 멤버의 Win32 → x86
 }
 
 /** 어댑터가 선언하는 상태바 칩 하나. 상태바·QuickPick·설정 패널은 이 디스크립터만 보고 동작한다. */
@@ -262,6 +264,7 @@ VS2026식 속성을 각 어댑터가 "파일 무편집 주입"으로 어디까�
 - **인클루드 폴더는 C++에서만 살아난다**(다른 언어는 개념 부재 또는 env 대체). CMake는 실구현이 v2라 v1 범위 밖.
 - **cmake는 configure/build 2단계**라 주입 지점이 cargo(빌드 단일 시점)와 다르다 → 어댑터가 이 차이를 흡수한다.
 - **출력 이름은 dotnet만 주입 가능**(`-p:AssemblyName`), cargo/cmake는 정의라 v1 읽기전용.
+- **C++ (Visual Studio, ADR-021 · ADR-026)** — 위 표에 열이 없다(표는 4개 언어 시절). 구성 축 = 멤버는 **솔루션** 구성 · 플랫폼(VS 구성 관리자), 단독 `.vcxproj`는 자기 ProjectConfigurations. 멤버 빌드 · 솔루션 Clean = `MSBuild <sln> /t:<타깃>`(솔루션 매크로 · 구성 대응 · 의존 순서는 MSBuild). 실행 경로 조회 · 「이 프로젝트만」 Clean = `.vcxproj` 직접 + 대응된 프로젝트 구성 + 솔루션 매크로 5종. 컴파일러 칸 = **MSBuild 속성 자유 입력**(`Name=Value`, 맨 뒤 `/p:`). 환경변수 = Task env(카탈로그 항목 없음 — MSBuild가 환경 변수를 속성으로 읽으므로 MSBuild 속성 칸으로 대신).
 
 ---
 

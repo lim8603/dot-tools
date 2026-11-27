@@ -9,8 +9,8 @@
 | 항목 | 내용 |
 | --- | --- |
 | 프로젝트 | DevSwitcher Tools (`devswitcher-tools`) |
-| 버전 | v1.4.0 (Marketplace·GitHub 배포 완료) |
-| 릴리즈 일자 | 2026-11-19 |
+| 버전 | v1.5.0 (패키징 완료 · 게시 대기) |
+| 릴리즈 일자 | 2026-11-27 |
 | 기준 문서 | `CHANGELOG.md`(영문 원본) · `.cowork/04_implementation/milestone_registry.md` |
 
 ---
@@ -29,6 +29,7 @@
 
 | 버전 | 일자 | 핵심 | 관련 Milestone |
 | --- | --- | --- | --- |
+| v1.5.0 | 2026-11-27 | 실사용 제보 — Visual Studio 솔루션 멤버를 솔루션을 거쳐 빌드(ADR-026): 솔루션 매크로 · 구성 대응 · 의존 순서를 MSBuild가 정함. 멤버 칩=솔루션 구성(저장 선택 자동 이전) · 빌드 제외 구성 안내 · MSBuild 속성 자유 입력. Breaking Change 없음, 동작 변화 2건(멤버 칩 표시 · 의존 프로젝트 함께 빌드) | MS-024 (INT-003, MINOR) |
 | v1.4.0 | 2026-11-19 | 리뷰 이월 18건 — Node 실행 인자 보안 수정 · CMake 플랫폼별 빌드 폴더와 구성 일관성 · 멀티루트 프로젝트 id(저장 상태 자동 이전) · 빌드 이벤트 정책 통일 · 어댑터 소결함. Breaking Change 없음, 동작 변화 3건(Node 셸 고정 · `build/<platform>` · 멀티루트 id) | 유지보수(MINOR) |
 | v1.3.3 | 2026-11-18 | CMake 프리셋 include·condition 지원 + 코드리뷰 결함 수정(자동 갱신·CMake 재구성·삭제 가드·Run Group·Rust/Go/Python·Run args·프로필 검증). Breaking Change 없음 | 유지보수 패치 |
 | v1.3.2 | 2026-09-20 | Windows Cargo metadata의 드라이브 문자 대소문자 혼재로 생기는 프로젝트 중복 제거. 기존 ID·저장 선택·실행 경로 유지. | 유지보수 패치 |

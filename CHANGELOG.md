@@ -3,6 +3,42 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.5.0] - 2026-11-27
+
+### Fixed
+
+- **Visual Studio: a project inside a solution failed to build when it relied on the
+  solution.** The project was built on its own, so `$(SolutionName)`, `$(SolutionDir)` and
+  the other values only a solution build defines were empty: a property sheet imported by
+  solution name was silently skipped (C4003 / C2059), and output and library paths moved
+  (LNK1104). A project inside a solution now builds through it
+  (`MSBuild app.sln /t:<project>`), exactly as Visual Studio builds one project — the
+  solution macros, the configuration mapping (x86 → Win32) and the build order of the
+  projects it depends on all come from MSBuild. Run and Debug find the executable the same
+  way.
+
+### Changed
+
+- **Visual Studio: Configuration and Platform chips of a project inside a solution list the
+  solution's configurations** (Visual Studio's Configuration Manager), e.g. `x86` instead of
+  `Win32`. Saved selections move to the solution names automatically.
+- **Visual Studio: building a project also builds the projects it depends on in the
+  solution**, as in Visual Studio. "Clean <project>" still cleans that project only.
+- **Visual Studio: a project the selected solution configuration does not build** (unticked
+  in the Configuration Manager) now says so, instead of an unrelated MSBuild error.
+
+### Added
+
+- **Visual Studio: free-form MSBuild properties** on the settings page — `Name=Value`, one
+  per line, passed as `/p:` to build, clean and the run/debug path lookup, after everything
+  DevSwitcher sets, so they can override it.
+
+### Known issues
+
+- A Visual Studio project whose name contains a comma cannot be named in MSBuild's `/t:`
+  (the comma separates targets), so it still builds on its own — with the solution macros
+  and configuration mapping passed along.
+
 ## [1.4.0] - 2026-11-19
 
 ### Security

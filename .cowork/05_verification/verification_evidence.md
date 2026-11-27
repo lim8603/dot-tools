@@ -141,3 +141,16 @@
   - 가져오기 확인 QuickPick(`importConfirm.test.ts`): 테스트 호스트에서 실제 QuickPick을 VS Code 명령으로 응답. 포함 → pre/post · env 반영, 명령 빼고 → env만, Escape · 명령 항목 선택 → 아무것도 안 가져옴. 화면은 PrintWindow 캡처(DS_SHOT_DIR, 포커스 무관)로 확인 — 제목 · 선택지 2 · "Commands in this profile" 아래 명령 2개(프로젝트 · 프로필 · 단계).
   - 검증: tsc · eslint, unit 428, 통합 단일 24 + 1 pending, 멀티루트 4.
 - 처음 GUI 확인은 SendKeys가 사용자의 다른 VS Code 창으로 들어가 중단(세션 #024 로그). 이후 위 방법(포커스 무관)으로 대체. **EV-027 · EV-028의 미확인 항목 모두 해소**(Node 디버그 인자는 이번 수정 범위 밖).
+
+## v1.5.0 검증 (EV-029, 2026-11-27) — MS-024 / ADR-026
+
+- 대상: TASK-074~078. 커밋 `6a2b00c`(솔루션 문맥 빌드 · 칩 별칭 · MSBuild 속성 입력) + 릴리즈 문서 · 버전 1.5.0.
+- 실측(TASK-074, MSBuild 18): 솔루션 metaproj(`MSBuildEmitSolution=1`)로 타깃 이름 치환 규칙 · 폴더 중첩 · `.slnx` 기본 대응 · 규칙 우선순위 · 빌드 제외 멤버의 MSB4057 · `<타깃>:Clean`이 의존 프로젝트까지 정리함을 확인. 단위 테스트 `vsSolution.test.ts` 기댓값 = 실측값. 상세 ADR-026 「실측 결과」.
+- 제보 재현(`vsSolutionContext.test.ts`, 실제 MSBuild · 공백 든 경로 · VS Code 태스크 실행):
+  - 대조: 고치기 전 방식(멤버 단독 빌드)을 실제 MSBuild로 돌리면 `$(SolutionName)` 속성 시트가 빠져 static_assert 실패 — 제보의 C4003/C2059와 같은 실패를 재현.
+  - 수정 후: 멤버 빌드 = `acme.sln /t:app` exit 0, OutDir=`$(SolutionDir)bin\…`, 솔루션 의존 lib가 먼저 빌드됨. 실행 경로 평가 = 실제로 쓰인 파일(x64 · Win32 · `.slnx` Win32). 폴더 중첩 멤버 `/t:Libs\My_Lib` 성공. 빌드 제외 구성 → 이유 안내. 「이 프로젝트만」 Clean → 앱 출력만 삭제, 의존 lib 유지.
+- 저장 선택 이전(`vsChipAliases.test.ts`): 1.4.0이 저장한 `Debug`/`Win32` → 솔루션 이름 `Dev`/`x86`, Debug 오버레이 → Dev, 초기화 0건. 별칭 수집은 Orchestrator.gatherValidItems와 같은 방식으로 테스트에서 재현(오케스트레이터 경로 자체는 단위 테스트 없음 — 코드 4줄).
+- 설정 페이지(`vsSettingsOption.test.ts`): 실제 패널 상태 + VS 카탈로그를 헤드리스 Chrome에서 실행 — compiler 칸에 `MSBuild properties` textarea, 입력 두 줄이 `setOption msbuildProperties [..]`로 전달.
+- 검증: tsc · eslint Pass, unit 446, 통합 단일 35 + 1 pending(POSIX 전용), 멀티루트 4.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 15 files, 266.13 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `VS_NOT_IN_CONFIGURATION` · `msbuildProperties` · `SolutionName=` · `aliases` 존재.
+- 미확인: 제보한 회사 실제 프로젝트에서의 빌드(Human 몫 — 업무 레포). 게시(push · 태그 · GitHub Release · Marketplace)는 Human 확인 대기.
