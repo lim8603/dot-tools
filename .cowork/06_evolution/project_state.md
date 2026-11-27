@@ -73,8 +73,9 @@
 
 ## 다음 시작점
 
-1. v1.5.0 게시(Human 확인 후): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `npm run package:vsix` 산출물로 `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
-2. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
+1. **MS-024 코드 리뷰(Human 요청, 게시보다 먼저)** — 범위 · 볼 곳은 세션 로그 `session_2026-11-27_025.md` 「다음 세션: 코드 리뷰 요청」. 결함은 TASK-078 안에서 고치고 EV-029 갱신.
+2. v1.5.0 게시(리뷰 후 Human 확인): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `npm run package:vsix` 산출물로 `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
+3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
 
