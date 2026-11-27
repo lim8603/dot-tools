@@ -150,12 +150,18 @@ export class StateStore {
    * project absent from it is kept as-is (a manifest may vanish briefly on a branch
    * switch). Returns the removed (projectId, chipId) pairs for a one-shot toast (E10).
    *
+   * `aliases` (projectId -> chipId -> former id -> item id, from ChipItem.aliases) renames
+   * a stored value instead of dropping it (ADR-026). The overlay is keyed by the profile
+   * value (ADR-011), so a renamed profile carries its overlay along — unless the new
+   * profile already has one of its own, which wins.
+   *
    * NOTE: the 30-day GC of long-unused projects (§6.2) needs a lastUsed timestamp
    * not yet in PersistedState — deferred (a schema addition).
    */
   async reconcile(
     scannedIds: string[],
     validItems: Record<string, Record<string, string[]>>,
+    aliases: Record<string, Record<string, Record<string, string>>> = {},
   ): Promise<Array<{ projectId: string; chipId: string }>> {
     const removed: Array<{ projectId: string; chipId: string }> = [];
 
@@ -164,10 +170,17 @@ export class StateStore {
       if (!valid) {
         continue; // not scanned this pass — keep as-is
       }
-      const reconciled = reconcileValues(values, valid);
+      const reconciled = reconcileValues(values, valid, aliases[projectId]);
       this.state.selections[projectId] = reconciled.values;
       for (const chipId of reconciled.removed) {
         removed.push({ projectId, chipId });
+      }
+      for (const { chipId, from, to } of reconciled.renamed) {
+        const byProfile = this.state.invocation[projectId];
+        if (chipId === 'profile' && byProfile?.[from] && !byProfile[to]) {
+          byProfile[to] = byProfile[from];
+          delete byProfile[from];
+        }
       }
     }
 

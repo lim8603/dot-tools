@@ -27,6 +27,12 @@ export interface ChipItem {
   detail?: string; // QuickPick bottom detail line
   /** Hidden until the secondary toggle is on (e.g. not-installed targets, §13.4). */
   secondary?: boolean;
+  /**
+   * Former ids that name this same item (ADR-026). A stored value equal to an alias is
+   * moved to `id` on reconcile instead of being dropped — for an adapter whose item ids
+   * changed meaning, e.g. a VS solution member's platform `Win32` now listed as `x86`.
+   */
+  aliases?: string[];
 }
 
 /**

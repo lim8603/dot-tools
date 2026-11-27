@@ -1,10 +1,11 @@
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import * as vscode from 'vscode';
 import { folderRelative, projectRelPath } from '../../core/projectPath';
 import { DevSwitcherError } from '../../core/errors';
 import { ensureExtension } from '../../core/ensureExtension';
 import { excludeGlob } from '../../core/workspaceExclude';
 import {
+  ChipItem,
   CleanScope,
   DiagnosticProbe,
   InvocationConfig,
@@ -21,10 +22,19 @@ import {
   filterGeneratedManifests,
   manifestStem,
   msbuildBuildArgs,
-  parseSolutionConfigurations,
-  solutionPlatformFor,
   parseVcxprojConfigurations,
+  solutionProperties,
+  userMsbuildProperties,
 } from './vsBridge';
+import {
+  SolutionMember,
+  SolutionModel,
+  findMember,
+  isTargetable,
+  memberAliases,
+  memberConfig,
+  parseSolution,
+} from './vsSolution';
 
 const bridge = new VsBridge();
 
@@ -35,55 +45,31 @@ const CPPTOOLS_EXTENSION = 'ms-vscode.cpptools';
 const DEFAULT_CONFIGURATIONS = ['Debug', 'Release'];
 const DEFAULT_PLATFORMS = ['x64', 'Win32'];
 
-/** Parsed per-manifest metadata cached from listProjects for the sync/chip paths. */
-interface VsProjectMeta {
-  kind: 'sln' | 'slnx' | 'vcxproj';
+/** Settings-page option holding the user's own MSBuild properties (ADR-026). */
+const MSBUILD_PROPERTIES = 'msbuildProperties';
+
+/** A .vcxproj's own configurations/platforms + library kind, cached from listProjects. */
+interface VcxprojMeta {
   configurations: string[];
   platforms: string[];
   /** 'static library' / 'dynamic library' … for library vcxprojs; undefined = runnable. */
   libraryKind?: string;
 }
 
-const metaCache = new Map<string, VsProjectMeta>(); // manifestPath (fsPath) → meta
+const vcxprojCache = new Map<string, VcxprojMeta>(); // vcxproj fsPath → meta
+const solutionCache = new Map<string, SolutionModel>(); // .sln/.slnx fsPath → model
 
 /** Whether a project entry is a solution root (.sln/.slnx) rather than a vcxproj. */
 function isSolution(project: ProjectInfo): boolean {
   return /\.slnx?$/i.test(project.manifestPath);
 }
 
-/**
- * The owning solution's directory for a member vcxproj (ADR-019: `parentId` is the
- * solution's `vs:${rel}` id, so the dir derives without a registry lookup — the CMake
- * rootSrcDirOf pattern). Injected as `/p:SolutionDir` so a member build/eval lands its
- * output exactly where a whole-solution build does; undefined for standalone projects.
- */
-function solutionDirOf(project: ProjectInfo): string | undefined {
-  if (project.parentId?.startsWith('vs:')) {
-    const rel = folderRelative(project.parentId.slice('vs:'.length), project.workspaceFolder);
-    return dirname(join(project.workspaceFolder.uri.fsPath, rel));
-  }
-  return undefined;
-}
-
-/** The owning solution's path for a member .vcxproj (parentId is `vs:<rel to sln>`). */
-function solutionPathOf(project: ProjectInfo): string | undefined {
-  if (project.parentId?.startsWith('vs:')) {
-    return join(project.workspaceFolder.uri.fsPath, folderRelative(project.parentId.slice('vs:'.length), project.workspaceFolder));
-  }
-  return undefined;
+function solutionKind(path: string): 'sln' | 'slnx' | undefined {
+  return /\.sln$/i.test(path) ? 'sln' : /\.slnx$/i.test(path) ? 'slnx' : undefined;
 }
 
 function manifestKind(path: string): 'sln' | 'slnx' | 'vcxproj' | undefined {
-  if (/\.sln$/i.test(path)) {
-    return 'sln';
-  }
-  if (/\.slnx$/i.test(path)) {
-    return 'slnx';
-  }
-  if (/\.vcxproj$/i.test(path)) {
-    return 'vcxproj';
-  }
-  return undefined;
+  return solutionKind(path) ?? (/\.vcxproj$/i.test(path) ? 'vcxproj' : undefined);
 }
 
 /** Read a manifest's text via workspace.fs (remote-safe, ADR-008); undefined when unreadable. */
@@ -95,42 +81,70 @@ async function readManifest(uri: vscode.Uri): Promise<string | undefined> {
   }
 }
 
-/** Parse one manifest's chip metadata (configurations/platforms + library kind). */
-function parseMeta(kind: 'sln' | 'slnx' | 'vcxproj', content: string): VsProjectMeta {
-  if (kind === 'vcxproj') {
-    const { configurations, platforms } = parseVcxprojConfigurations(content);
-    return { kind, configurations, platforms, libraryKind: describeVcxprojType(content) };
-  }
-  const { configurations, platforms } = parseSolutionConfigurations(content, kind);
-  return { kind, configurations, platforms };
+function parseVcxprojMeta(content: string): VcxprojMeta {
+  return { ...parseVcxprojConfigurations(content), libraryKind: describeVcxprojType(content) };
 }
 
-/** The project's cached metadata, re-read from disk on a cold cache (e.g. after restart
- *  listProjects always ran first, so this is a defensive fallback). */
-async function metaFor(project: ProjectInfo): Promise<VsProjectMeta> {
-  const cached = metaCache.get(project.manifestPath);
+/** A .vcxproj's metadata, re-read from disk on a cold cache (listProjects normally ran first). */
+async function vcxprojMeta(path: string): Promise<VcxprojMeta> {
+  const cached = vcxprojCache.get(path);
   if (cached) {
     return cached;
   }
-  const kind = manifestKind(project.manifestPath) ?? 'vcxproj';
-  const content = (await readManifest(vscode.Uri.file(project.manifestPath))) ?? '';
-  const meta = parseMeta(kind, content);
-  metaCache.set(project.manifestPath, meta);
+  const meta = parseVcxprojMeta((await readManifest(vscode.Uri.file(path))) ?? '');
+  vcxprojCache.set(path, meta);
   return meta;
 }
 
-/** The member platform as the owning solution names it (Win32 ↔ x86), read from the .sln. */
-async function solutionPlatformOf(solution: string, projectPlatform: string): Promise<string> {
-  let meta = metaCache.get(solution);
-  if (!meta) {
-    const kind = manifestKind(solution);
-    const content = await readManifest(vscode.Uri.file(solution));
-    if (!content || (kind !== 'sln' && kind !== 'slnx')) {
-      return projectPlatform;
-    }
-    meta = parseMeta(kind, content);
+/** A solution's model, re-read from disk on a cold cache; undefined when unreadable. */
+async function solutionModel(path: string): Promise<SolutionModel | undefined> {
+  const cached = solutionCache.get(path);
+  const kind = solutionKind(path);
+  if (cached || !kind) {
+    return cached;
   }
-  return solutionPlatformFor(projectPlatform, meta.platforms);
+  const content = await readManifest(vscode.Uri.file(path));
+  if (content === undefined) {
+    return undefined;
+  }
+  const model = parseSolution(content, kind);
+  solutionCache.set(path, model);
+  return model;
+}
+
+/** The owning solution's path for a member .vcxproj (ADR-019: `parentId` is the solution's
+ *  `vs:<rel>` id, so the path derives without a registry lookup); undefined when standalone. */
+function solutionPathOf(project: ProjectInfo): string | undefined {
+  if (project.parentId?.startsWith('vs:')) {
+    return join(project.workspaceFolder.uri.fsPath, folderRelative(project.parentId.slice('vs:'.length), project.workspaceFolder));
+  }
+  return undefined;
+}
+
+/** A member project as its solution sees it (ADR-026). */
+interface MemberContext {
+  solutionPath: string;
+  model: SolutionModel;
+  member: SolutionMember;
+}
+
+function contextFrom(project: ProjectInfo, solutionPath: string, model: SolutionModel | undefined): MemberContext | undefined {
+  const member = model ? findMember(model, relative(dirname(solutionPath), project.manifestPath)) : undefined;
+  return model && member ? { solutionPath, model, member } : undefined;
+}
+
+/** The member's solution context, loading the solution if needed; undefined for a solution
+ *  root, a standalone project, or a solution that cannot be read (→ the project's own view). */
+async function memberContext(project: ProjectInfo): Promise<MemberContext | undefined> {
+  const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
+  return solutionPath ? contextFrom(project, solutionPath, await solutionModel(solutionPath)) : undefined;
+}
+
+/** Sync peek of memberContext from the cache (the sync task builders; listProjects and
+ *  prepareInvocation fill it). */
+function peekMemberContext(project: ProjectInfo): MemberContext | undefined {
+  const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
+  return solutionPath ? contextFrom(project, solutionPath, solutionCache.get(solutionPath)) : undefined;
 }
 
 /** The active configuration (profile chip), default Debug. */
@@ -143,22 +157,129 @@ function activePlatform(sel: Selection): string {
   return typeof sel.values.architecture === 'string' ? sel.values.architecture : 'x64';
 }
 
+/** The user's MSBuild properties from the active overlay (settings page, ADR-026). */
+function userProperties(config: InvocationConfig): string[] {
+  return userMsbuildProperties(config.compiler?.[MSBUILD_PROPERTIES]);
+}
+
 /** Task env from the overlay (config.env) — mirrors the other adapters; undefined when empty. */
 function taskEnv(config: InvocationConfig): Record<string, string> | undefined {
   const env: Record<string, string> = { ...(config.env ?? {}) };
   return Object.keys(env).length > 0 ? env : undefined;
 }
 
+/** One MSBuild invocation: what to hand MSBuild and with which global properties. */
+interface MsbuildCall {
+  manifest: string;
+  configuration: string;
+  platform: string;
+  properties: string[];
+  /** Solution metaproj target that builds just this member (`Libs\My_Lib`). */
+  target?: string;
+}
+
 /**
- * C++ (Visual Studio) adapter — MS-022 / ADR-021. Native `.sln`/`.slnx`/`.vcxproj` projects
- * driven by MSBuild directly (vswhere discovery, PATH fallback) — the same "vscode-free
- * bridge + thin wiring + ProcessExecution + call-time overlay injection" pattern as the
- * other adapters. Detection covers `.vcxproj` (C++) only: a solution's `.csproj` members
- * stay owned by the dotnet adapter (A안), and manifests generated by CMake's VS generator
- * are excluded via the CMakeCache.txt marker so the CMake adapter keeps its build trees.
- * Solutions are hierarchy roots (ADR-019): build on a root builds the whole solution;
- * run/debug apply to member projects (validateAction guides otherwise). The debugger is
- * cppvsdbg (MSVC by definition). Effectively Windows-only — elsewhere Doctor shows ❌.
+ * A member .vcxproj called directly, in its solution's context (ADR-026): the project
+ * configuration its solution maps the selection to, plus the solution macros a solution
+ * build defines. The TargetPath evaluation always takes this path — MSBuild cannot answer
+ * a property through a solution (MSB1063) — and so do the builds that cannot go through
+ * the solution (an unreadable solution, a name with a comma).
+ */
+function directMemberCall(project: ProjectInfo, sel: Selection, config: InvocationConfig, ctx: MemberContext | undefined): MsbuildCall {
+  const solutionPath = solutionPathOf(project)!;
+  const choice = ctx ? memberConfig(ctx.member, activeCfg(sel), activePlatform(sel)) : undefined;
+  return {
+    manifest: project.manifestPath,
+    configuration: choice?.configuration ?? activeCfg(sel),
+    platform: choice?.platform ?? activePlatform(sel),
+    properties: [...solutionProperties(solutionPath), ...userProperties(config)],
+  };
+}
+
+/**
+ * How MSBuild builds (and cleans) this project (ADR-026). A member of a solution goes
+ * through the solution with its metaproj target, the way Visual Studio builds one project:
+ * MSBuild itself then defines the solution macros, maps the solution configuration to the
+ * project's, and builds the solution's dependencies first. A solution root and a standalone
+ * project are called as themselves.
+ */
+function buildCall(project: ProjectInfo, sel: Selection, config: InvocationConfig): MsbuildCall {
+  const own: MsbuildCall = {
+    manifest: project.manifestPath,
+    configuration: activeCfg(sel),
+    platform: activePlatform(sel),
+    properties: userProperties(config),
+  };
+  if (isSolution(project) || !solutionPathOf(project)) {
+    return own;
+  }
+  const ctx = peekMemberContext(project);
+  if (ctx && isTargetable(ctx.member.target)) {
+    return { ...own, manifest: ctx.solutionPath, target: ctx.member.target };
+  }
+  return directMemberCall(project, sel, config, ctx);
+}
+
+/** How MSBuild evaluates the built binary's path for this project (run/debug). */
+function evalCall(project: ProjectInfo, sel: Selection, config: InvocationConfig): MsbuildCall {
+  if (solutionPathOf(project)) {
+    return directMemberCall(project, sel, config, peekMemberContext(project));
+  }
+  return { manifest: project.manifestPath, configuration: activeCfg(sel), platform: activePlatform(sel), properties: userProperties(config) };
+}
+
+/**
+ * Why the selected solution configuration does not build this member — Visual Studio's
+ * Configuration Manager has it unchecked (no Build.0 / `Build Project="false"`), or the
+ * configuration does not include it at all. MSBuild would fail with an unrelated
+ * "target does not exist" (MSB4057, measured) — VS skips the project; we say why.
+ */
+function exclusionReason(project: ProjectInfo, sel: Selection, ctx: MemberContext | undefined): string | undefined {
+  if (!ctx) {
+    return undefined;
+  }
+  const choice = memberConfig(ctx.member, activeCfg(sel), activePlatform(sel));
+  if (choice?.build) {
+    return undefined;
+  }
+  return (
+    `'${project.name}' is not built in the solution configuration ${activeCfg(sel)}|${activePlatform(sel)} — ` +
+    `tick it in Visual Studio's Configuration Manager, or pick another configuration.`
+  );
+}
+
+function argsOf(call: MsbuildCall, target?: string): string[] {
+  return msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target);
+}
+
+/** The chip lists a project offers: a solution's own for a root and for its members (VS's
+ *  Configuration Manager), the project's own for a standalone .vcxproj. Members carry the
+ *  former project names as item aliases so stored selections move along (ADR-026). */
+async function chipItems(project: ProjectInfo, chip: 'configurations' | 'platforms'): Promise<ChipItem[]> {
+  const fallback = chip === 'configurations' ? DEFAULT_CONFIGURATIONS : DEFAULT_PLATFORMS;
+  const toItems = (names: string[], aliases: Record<string, string[]> = {}): ChipItem[] =>
+    (names.length > 0 ? names : fallback).map((name) => ({ id: name, label: name, aliases: aliases[name] }));
+  if (isSolution(project)) {
+    const model = await solutionModel(project.manifestPath);
+    return toItems(model?.[chip] ?? []);
+  }
+  const ctx = await memberContext(project);
+  if (ctx) {
+    return toItems(ctx.model[chip], memberAliases(ctx.model, ctx.member)[chip]);
+  }
+  return toItems((await vcxprojMeta(project.manifestPath))[chip]);
+}
+
+/**
+ * C++ (Visual Studio) adapter — MS-022 / ADR-021 / ADR-026. Native `.sln`/`.slnx`/`.vcxproj`
+ * projects driven by MSBuild directly (vswhere discovery, PATH fallback) — the same
+ * "vscode-free bridge + thin wiring + ProcessExecution + call-time overlay injection"
+ * pattern as the other adapters. Detection covers `.vcxproj` (C++) only: a solution's
+ * `.csproj` members stay owned by the dotnet adapter (A안), and manifests generated by
+ * CMake's VS generator are excluded via the CMakeCache.txt marker. Solutions are hierarchy
+ * roots (ADR-019): build on a root builds the whole solution; a member builds through its
+ * solution (ADR-026); run/debug apply to member projects. The debugger is cppvsdbg.
+ * Effectively Windows-only — elsewhere Doctor shows ❌.
  */
 export const vsAdapter: LanguageAdapter = {
   id: 'vs',
@@ -168,40 +289,46 @@ export const vsAdapter: LanguageAdapter = {
   // Build/run need no extension (ADR-009); cppvsdbg is ensured dynamically on debug.
   requiredExtensions: [],
   canCreateProject: false, // VS projects are created in Visual Studio — no scaffolder (F20)
-  configCategories: ['env', 'buildEvent', 'runArgs'],
-  optionCatalog: [],
+  configCategories: ['compiler', 'env', 'buildEvent', 'runArgs'],
+  optionCatalog: [
+    {
+      id: MSBUILD_PROPERTIES,
+      category: 'compiler',
+      label: 'MSBuild properties',
+      description:
+        'Free-form escape hatch: extra MSBuild properties, one Name=Value per line, written as ' +
+        'it would follow /p:. Passed to build, clean and the run/debug path lookup, last — so ' +
+        'an entry here overrides what DevSwitcher sets. MSBuild also reads environment ' +
+        'variables as properties — set those here too.',
+      example: 'PreferredToolArchitecture=x64',
+      injectsAs: 'MSBuild /p:<value>',
+      docUrl: 'https://learn.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference',
+      type: 'stringList',
+      injection: 'flag',
+    },
+  ],
 
   chips: [
     {
       id: 'profile',
       icon: 'layers',
       label: 'Configuration',
-      // Configurations from the manifest's ProjectConfigurations (vcxproj) or solution
-      // configuration list (.sln/.slnx); Debug/Release fallback when undeclared.
-      listItems: async (project) => {
-        const meta = await metaFor(project);
-        const items = meta.configurations.length > 0 ? meta.configurations : DEFAULT_CONFIGURATIONS;
-        return items.map((name) => ({ id: name, label: name }));
-      },
+      // The solution's configurations for a root or member, the project's own
+      // ProjectConfigurations when standalone; Debug/Release fallback when undeclared.
+      listItems: async (project) => chipItems(project, 'configurations'),
       defaultValue: async (project) => {
-        const meta = await metaFor(project);
-        const items = meta.configurations.length > 0 ? meta.configurations : DEFAULT_CONFIGURATIONS;
-        return items.includes('Debug') ? 'Debug' : items[0];
+        const ids = (await chipItems(project, 'configurations')).map((item) => item.id);
+        return ids.includes('Debug') ? 'Debug' : ids[0];
       },
     },
     {
       id: 'architecture',
       icon: 'chip',
       label: 'Platform',
-      listItems: async (project) => {
-        const meta = await metaFor(project);
-        const items = meta.platforms.length > 0 ? meta.platforms : DEFAULT_PLATFORMS;
-        return items.map((name) => ({ id: name, label: name }));
-      },
+      listItems: async (project) => chipItems(project, 'platforms'),
       defaultValue: async (project) => {
-        const meta = await metaFor(project);
-        const items = meta.platforms.length > 0 ? meta.platforms : DEFAULT_PLATFORMS;
-        return items.includes('x64') ? 'x64' : items[0];
+        const ids = (await chipItems(project, 'platforms')).map((item) => item.id);
+        return ids.includes('x64') ? 'x64' : ids[0];
       },
     },
   ],
@@ -254,7 +381,11 @@ export const vsAdapter: LanguageAdapter = {
       if (!c || content === undefined) {
         continue;
       }
-      metaCache.set(c.uri.fsPath, parseMeta(role.kind, content));
+      if (role.kind === 'vcxproj') {
+        vcxprojCache.set(c.uri.fsPath, parseVcxprojMeta(content));
+      } else {
+        solutionCache.set(c.uri.fsPath, parseSolution(content, role.kind));
+      }
       projects.push({
         id: `vs:${role.rel}`,
         name: manifestStem(role.rel),
@@ -268,14 +399,14 @@ export const vsAdapter: LanguageAdapter = {
     return projects;
   },
 
-  /** Build task: `MSBuild <sln|vcxproj> /p:Configuration /p:Platform /m` (no shell,
-   *  NFR-002). The MSBuild path is the warm probe (prepareInvocation ran first). */
+  /** Build task: a member builds through its solution (`MSBuild <sln> /t:<target>`,
+   *  ADR-026); a solution root or standalone project as itself. No shell (NFR-002). The
+   *  MSBuild path and the solution model are warm (prepareInvocation ran first). */
   createBuildTask(project, sel, config) {
-    const execution = new vscode.ProcessExecution(
-      bridge.peekMsbuild(),
-      msbuildBuildArgs(project.manifestPath, activeCfg(sel), activePlatform(sel), solutionDirOf(project)),
-      { cwd: dirname(project.manifestPath), env: taskEnv(config) },
-    );
+    const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), argsOf(buildCall(project, sel, config)), {
+      cwd: dirname(project.manifestPath),
+      env: taskEnv(config),
+    });
     const definition: vscode.TaskDefinition = { type: VS_TASK_TYPE, action: 'build', projectId: project.id };
     const task = new vscode.Task(
       definition,
@@ -295,20 +426,15 @@ export const vsAdapter: LanguageAdapter = {
   },
 
   /**
-   * `MSBuild <manifest> /t:Clean` for the selected configuration + platform (B-4) —
-   * Visual Studio's "Clean Solution", reusing the exact build args so it cleans the same
-   * output the build produced (including the /p:SolutionDir injection that keeps member
-   * projects writing where the solution build put them).
-   */
-  /**
    * A `.vcxproj` inside a solution can be cleaned alone or with the whole solution; a
-   * solution itself has only the one scope (B-4). MSBuild is told the same
-   * Configuration/Platform the build used, so it removes the output the build produced.
+   * solution itself has only the one scope (B-4). "This project only" is Visual Studio's
+   * Project Only → Clean Only: the project itself in its solution context (mapped
+   * configuration + solution macros), so it removes exactly what the build wrote. It does
+   * not go through the solution — `<target>:Clean` there also cleans every project the
+   * member depends on (measured, ADR-026).
    */
   async cleanScopes(project, sel) {
     const cfg = `${activeCfg(sel)}|${activePlatform(sel)}`;
-    const solutionCfg = async (solution: string): Promise<string> =>
-      `${activeCfg(sel)}|${await solutionPlatformOf(solution, activePlatform(sel))}`;
     if (isSolution(project)) {
       return [
         {
@@ -324,7 +450,7 @@ export const vsAdapter: LanguageAdapter = {
         id: 'project',
         label: `Clean ${project.name}`,
         description: `MSBuild "${basename(project.manifestPath)}" /t:Clean (${cfg})`,
-        detail: 'Cleans this project only.',
+        detail: 'Cleans this project only — not the projects it depends on.',
       },
     ];
     const solution = solutionPathOf(project);
@@ -332,25 +458,29 @@ export const vsAdapter: LanguageAdapter = {
       scopes.push({
         id: 'all',
         label: `Clean the whole solution`,
-        description: `MSBuild "${basename(solution)}" /t:Clean (${await solutionCfg(solution)})`,
+        description: `MSBuild "${basename(solution)}" /t:Clean (${cfg})`,
         detail: 'Cleans every project in the solution, not just this one.',
       });
     }
     return scopes;
   },
 
+  /** `MSBuild … /t:Clean` for the chosen scope with the build's own properties (B-4). */
   async createCleanTask(project, sel, config, scopeId) {
-    const solution = scopeId === 'all' ? solutionPathOf(project) : undefined;
-    const manifest = solution ?? project.manifestPath;
-    const platform = solution ? await solutionPlatformOf(solution, activePlatform(sel)) : activePlatform(sel);
-    const execution = new vscode.ProcessExecution(
-      bridge.peekMsbuild(),
-      [
-        ...msbuildBuildArgs(manifest, activeCfg(sel), platform, solutionDirOf(project)),
-        '/t:Clean',
-      ],
-      { cwd: dirname(project.manifestPath), env: taskEnv(config) },
-    );
+    let args: string[];
+    if (scopeId === 'all') {
+      // The whole solution: a member's chips already name the solution configuration.
+      const manifest = solutionPathOf(project) ?? project.manifestPath;
+      args = msbuildBuildArgs(manifest, activeCfg(sel), activePlatform(sel), userProperties(config), 'Clean');
+    } else {
+      // This project only, in its solution context — the same call the path lookup uses.
+      await memberContext(project); // warm the solution model for the sync call below
+      args = argsOf(evalCall(project, sel, config), 'Clean');
+    }
+    const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), args, {
+      cwd: dirname(project.manifestPath),
+      env: taskEnv(config),
+    });
     const definition: vscode.TaskDefinition = { type: VS_TASK_TYPE, action: 'clean', projectId: project.id };
     const task = new vscode.Task(
       definition,
@@ -381,7 +511,8 @@ export const vsAdapter: LanguageAdapter = {
       // Unreachable through Run (validateAction vetoes first); guards the command preview.
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
-    const exe = bridge.peekTargetPath(project.manifestPath, activeCfg(sel), activePlatform(sel), solutionDirOf(project));
+    const call = evalCall(project, sel, config);
+    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties);
     if (!exe) {
       throw new DevSwitcherError(
         'EXECUTABLE_NOT_FOUND',
@@ -423,11 +554,11 @@ export const vsAdapter: LanguageAdapter = {
     };
   },
 
-  /** Locate MSBuild and warm the TargetPath eval cache before build/run/debug (§7.3/§7.4).
-   *  An eval failure (older MSBuild) is swallowed here — build still works; run/debug
-   *  surface their own guidance error when the path stays unresolved. */
+  /** Locate MSBuild, load the member's solution, stop a build the solution configuration
+   *  does not include (ADR-026), and warm the TargetPath eval cache (§7.3/§7.4). An eval
+   *  failure (older MSBuild) is swallowed here — build still works; run/debug surface their
+   *  own guidance error when the path stays unresolved. */
   async prepareInvocation(project, sel, config) {
-    void config;
     const status = await bridge.checkToolchain();
     if (!status.ok) {
       throw new DevSwitcherError(
@@ -435,9 +566,14 @@ export const vsAdapter: LanguageAdapter = {
         'MSBuild was not found. Install Visual Studio (or Build Tools) with the C++ workload — see Doctor.',
       );
     }
+    const reason = exclusionReason(project, sel, await memberContext(project));
+    if (reason) {
+      throw new DevSwitcherError('VS_NOT_IN_CONFIGURATION', reason);
+    }
     if (!isSolution(project) && project.library !== true) {
+      const call = evalCall(project, sel, config);
       try {
-        await bridge.evalTargetPath(project.manifestPath, activeCfg(sel), activePlatform(sel), solutionDirOf(project));
+        await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties);
       } catch {
         // Evaluation-only failure (e.g. MSBuild < 17.8) must not block plain builds.
       }
@@ -452,7 +588,7 @@ export const vsAdapter: LanguageAdapter = {
     if (isSolution(project)) {
       return `A solution builds only — pick a project to ${verb}.`;
     }
-    const meta = await metaFor(project);
+    const meta = await vcxprojMeta(project.manifestPath);
     if (meta.libraryKind) {
       return `'${project.name}' is a ${meta.libraryKind} — build only.`;
     }
@@ -460,12 +596,14 @@ export const vsAdapter: LanguageAdapter = {
   },
 
   /** The built executable path — MSBuild's own evaluation of TargetPath (no path guessing,
-   *  KB #8/DD-05). §7.4 builds first, so the binary exists by the time debug resolves. */
-  async resolveExecutable(project, sel, _config) {
+   *  KB #8/DD-05), in the member's solution context. §7.4 builds first, so it exists. */
+  async resolveExecutable(project, sel, config) {
     if (isSolution(project)) {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`); // E6
     }
-    const exe = await bridge.evalTargetPath(project.manifestPath, activeCfg(sel), activePlatform(sel), solutionDirOf(project));
+    await memberContext(project); // warm the solution model for evalCall
+    const call = evalCall(project, sel, config);
+    const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties);
     if (!exe) {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `No executable artifact for ${project.name}.`); // E6
     }
@@ -474,10 +612,11 @@ export const vsAdapter: LanguageAdapter = {
 
   createProject: () => notImplemented('vs.createProject', 'MS-022'), // canCreateProject=false keeps it out of the wizard
 
-  // Clears the MSBuild probe + TargetPath evals + parsed manifest metadata so a freshly
-  // installed VS / edited manifest re-discovers on Rescan. Must not throw (invalidateAll).
+  // Clears the MSBuild probe + TargetPath evals + parsed manifests so a freshly installed
+  // VS / edited manifest re-discovers on Rescan. Must not throw (invalidateAll).
   invalidateCache: (_project) => {
-    metaCache.clear();
+    vcxprojCache.clear();
+    solutionCache.clear();
     bridge.invalidateCache();
   },
 

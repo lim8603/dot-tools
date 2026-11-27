@@ -105,41 +105,6 @@ export function parseSlnxProjects(slnxContent: string): string[] {
   return paths;
 }
 
-/** Configurations + platforms of a solution. `.sln`: the SolutionConfigurationPlatforms
- *  section (`Debug|x64 = …`); `.slnx`: `<BuildType Name>` / `<Platform Name>` elements. */
-export function parseSolutionConfigurations(
-  content: string,
-  kind: 'sln' | 'slnx',
-): { configurations: string[]; platforms: string[] } {
-  const configurations: string[] = [];
-  const platforms: string[] = [];
-  const push = (list: string[], value: string): void => {
-    if (value && !list.includes(value)) {
-      list.push(value);
-    }
-  };
-  if (kind === 'sln') {
-    const section = /GlobalSection\(SolutionConfigurationPlatforms\)[^\n]*\n([\s\S]*?)EndGlobalSection/.exec(content);
-    if (section) {
-      const re = /^\s*([^=|\n]+)\|([^=\n]+?)\s*=/gm;
-      for (let m = re.exec(section[1]); m; m = re.exec(section[1])) {
-        push(configurations, m[1].trim());
-        push(platforms, m[2].trim());
-      }
-    }
-  } else {
-    const btRe = /<BuildType\b[^>]*\bName\s*=\s*"([^"]+)"/gi;
-    for (let m = btRe.exec(content); m; m = btRe.exec(content)) {
-      push(configurations, m[1]);
-    }
-    const plRe = /<Platform\b[^>]*\bName\s*=\s*"([^"]+)"/gi;
-    for (let m = plRe.exec(content); m; m = plRe.exec(content)) {
-      push(platforms, m[1]);
-    }
-  }
-  return { configurations, platforms };
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // .vcxproj parsing — ProjectConfigurations + ConfigurationType
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,45 +229,85 @@ export function classifyVsManifests(entries: VsManifestEntry[]): VsManifestRole[
 // MSBuild argument assembly — pure (NFR-002: array args, no shell)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** `$(SolutionDir)` value for a member project — MSBuild convention requires the
- *  trailing separator. Building/evaluating a member vcxproj with its solution's dir
- *  keeps OutDir identical to a solution build (`$(SolutionDir)$(Platform)\$(Config)\`);
- *  without it a standalone build would emit into the project-local `x64\Debug\`. */
-export function solutionDirProperty(solutionDir: string): string {
-  const suffixed = /[\\/]$/.test(solutionDir) ? solutionDir : `${solutionDir}\\`;
-  return `/p:SolutionDir=${suffixed}`;
+/**
+ * The solution macros for a member project, as `Name=Value` (ADR-026). `msbuild x.sln`
+ * hands exactly these five to every project it builds (the generated metaproj's
+ * `Properties=`, measured on MSBuild 18), and Visual Studio defines the same set. A
+ * project built on its own gets none of them, so real-world projects that read
+ * `$(SolutionName)` (conditional property-sheet imports) or `$(SolutionDir)` (OutDir,
+ * library paths) silently lose values and fail with C4003/C2059 or LNK1104. Passing them
+ * makes a single-project build see what a solution build sees. `SolutionDir` keeps its
+ * trailing separator, as MSBuild defines it.
+ */
+export function solutionProperties(solutionPath: string): string[] {
+  const idx = Math.max(solutionPath.lastIndexOf('\\'), solutionPath.lastIndexOf('/'));
+  const dir = solutionPath.slice(0, idx + 1);
+  const fileName = solutionPath.slice(idx + 1);
+  const dot = fileName.lastIndexOf('.');
+  const name = dot > 0 ? fileName.slice(0, dot) : fileName;
+  const ext = dot > 0 ? fileName.slice(dot) : '';
+  return [
+    `SolutionDir=${dir}`,
+    `SolutionExt=${ext}`,
+    `SolutionFileName=${fileName}`,
+    `SolutionName=${name}`,
+    `SolutionPath=${solutionPath}`,
+  ];
 }
 
-/** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… /m /nologo`.
- *  `solutionDir` is set for member vcxprojs so output lands where a solution build puts it. */
+/**
+ * The user's own MSBuild properties from the settings page (ADR-026): one `Name=Value`
+ * per line, written as it would follow `/p:`. Blank lines are dropped, and a pasted
+ * `/p:` · `-p:` · `/property:` prefix is stripped so it is not doubled.
+ */
+export function userMsbuildProperties(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().replace(/^[/-](p|property):/i, '').trim())
+    .filter((item) => item.length > 0);
+}
+
+/** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… [/p:Name=Value…] [/t:…] /m /nologo`.
+ *  `properties` are `Name=Value` pairs, the user's own last (a later /p: of the same name wins
+ *  in MSBuild, so the user can override). `target` picks a solution member (`Libs\My_Lib`,
+ *  ADR-026) or an action (`Clean`, `Libs\My_Lib:Clean`). */
 export function msbuildBuildArgs(
   manifestPath: string,
   configuration: string,
   platform: string,
-  solutionDir?: string,
+  properties: readonly string[] = [],
+  target?: string,
 ): string[] {
-  const args = [manifestPath, `/p:Configuration=${configuration}`, `/p:Platform=${platform}`];
-  if (solutionDir) {
-    args.push(solutionDirProperty(solutionDir));
-  }
-  args.push('/m', '/nologo');
-  return args;
+  return [
+    manifestPath,
+    `/p:Configuration=${configuration}`,
+    `/p:Platform=${platform}`,
+    ...properties.map((p) => `/p:${p}`),
+    ...(target ? [`/t:${target}`] : []),
+    '/m',
+    '/nologo',
+  ];
 }
 
 /** Evaluation-only args for the built binary's absolute path (MSBuild 17.8+):
  *  `MSBuild <vcxproj> -getProperty:TargetPath -p:…` — no build is run. The same
- *  `solutionDir` as the build args so the evaluated path matches the build output. */
+ *  `properties` as the build args so the evaluated path matches the build output. */
 export function targetPathArgs(
   vcxprojPath: string,
   configuration: string,
   platform: string,
-  solutionDir?: string,
+  properties: readonly string[] = [],
 ): string[] {
-  const args = [vcxprojPath, '-getProperty:TargetPath', `-p:Configuration=${configuration}`, `-p:Platform=${platform}`];
-  if (solutionDir) {
-    args.push(solutionDirProperty(solutionDir).replace(/^\/p:/, '-p:'));
-  }
-  return args;
+  return [
+    vcxprojPath,
+    '-getProperty:TargetPath',
+    `-p:Configuration=${configuration}`,
+    `-p:Platform=${platform}`,
+    ...properties.map((p) => `-p:${p}`),
+  ];
 }
 
 /** The evaluated property value from a `-getProperty` invocation (single property →
@@ -411,9 +416,9 @@ export class VsBridge {
     vcxprojPath: string,
     configuration: string,
     platform: string,
-    solutionDir?: string,
+    properties: readonly string[] = [],
   ): Promise<string | undefined> {
-    const key = this.targetKey(vcxprojPath, configuration, platform, solutionDir);
+    const key = this.targetKey(vcxprojPath, configuration, platform, properties);
     if (this.targetPathCache.has(key)) {
       return this.targetPathCache.get(key);
     }
@@ -424,7 +429,7 @@ export class VsBridge {
         'MSBuild was not found. Install Visual Studio (or Build Tools) with the C++ workload — see Doctor.',
       );
     }
-    const result = await this.exec(status.msbuild, targetPathArgs(vcxprojPath, configuration, platform, solutionDir), {});
+    const result = await this.exec(status.msbuild, targetPathArgs(vcxprojPath, configuration, platform, properties), {});
     if (result.exitCode !== 0) {
       throw new DevSwitcherError(
         'VS_EVAL_FAILED',
@@ -439,8 +444,13 @@ export class VsBridge {
   }
 
   /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareInvocation warmed it). */
-  peekTargetPath(vcxprojPath: string, configuration: string, platform: string, solutionDir?: string): string | undefined {
-    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, solutionDir));
+  peekTargetPath(
+    vcxprojPath: string,
+    configuration: string,
+    platform: string,
+    properties: readonly string[] = [],
+  ): string | undefined {
+    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, properties));
   }
 
   /** Drop all cached probes/evaluations (F17 invalidation / explicit Rescan). */
@@ -449,8 +459,8 @@ export class VsBridge {
     this.targetPathCache.clear();
   }
 
-  private targetKey(vcxprojPath: string, configuration: string, platform: string, solutionDir?: string): string {
-    return `${vcxprojPath}\0${configuration}\0${platform}\0${solutionDir ?? ''}`;
+  private targetKey(vcxprojPath: string, configuration: string, platform: string, properties: readonly string[]): string {
+    return [vcxprojPath, configuration, platform, ...properties].join('\0');
   }
 
   /** vswhere (Build Tools included via -products *) → PATH `msbuild` fallback → absent. */
@@ -487,18 +497,4 @@ export class VsBridge {
       return undefined;
     }
   }
-}
-
-/**
- * The solution platform to hand MSBuild when a member project's platform is used for the
- * whole solution (R-4). Visual Studio names the 32-bit platform `Win32` in a .vcxproj but
- * `x86` in the solution, and `/p:Platform=Win32` on a standard .sln fails with MSB4126.
- * Unchanged when the solution lists the name as is, or when no counterpart exists.
- */
-export function solutionPlatformFor(projectPlatform: string, solutionPlatforms: readonly string[]): string {
-  if (solutionPlatforms.includes(projectPlatform)) {
-    return projectPlatform;
-  }
-  const counterpart = projectPlatform === 'Win32' ? 'x86' : projectPlatform === 'x86' ? 'Win32' : undefined;
-  return counterpart && solutionPlatforms.includes(counterpart) ? counterpart : projectPlatform;
 }

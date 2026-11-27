@@ -62,8 +62,9 @@ function findMsbuild(): string | undefined {
 /**
  * R-4 / B11 — "Clean the whole solution" from a Win32 member project. A solution names
  * that platform x86, and real MSBuild rejects `w32.sln /p:Platform=Win32` with MSB4126
- * (measured 2026-11-19, VS 18). The task the adapter builds must pass the solution's own
- * name and, run through real MSBuild, remove what the x86 solution build produced.
+ * (measured 2026-11-19, VS 18). Since ADR-026 a member's chips list the solution's own
+ * platforms, so the selection is already `x86`; the task must pass it and, run through
+ * real MSBuild, remove what the x86 solution build produced.
  */
 describe('VS whole-solution Clean from a Win32 member (R-4, B11)', function () {
   this.timeout(300000);
@@ -107,7 +108,7 @@ describe('VS whole-solution Clean from a Win32 member (R-4, B11)', function () {
   });
 
   it('offers and runs the whole-solution Clean with the solution platform x86', async () => {
-    const sel: Selection = { projectId: project.id, values: { profile: 'Debug', architecture: 'Win32' } };
+    const sel: Selection = { projectId: project.id, values: { profile: 'Debug', architecture: 'x86' } };
 
     const scopes = await vsAdapter.cleanScopes!(project, sel, {});
     const all = scopes.find((s) => s.id === 'all');

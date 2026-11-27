@@ -181,10 +181,11 @@ export class Orchestrator {
     await this.store.migrateProjectIds(
       projects.map((p) => ({ id: p.id, folderName: p.workspaceFolder.name, folderIndex: p.workspaceFolder.index })),
     );
-    const validItems = await this.gatherValidItems(projects);
+    const { valid, aliases } = await this.gatherValidItems(projects);
     const removed = await this.store.reconcile(
       projects.map((p) => p.id),
-      validItems,
+      valid,
+      aliases,
     );
     if (removed.length > 0) {
       void vscode.window.showInformationMessage(
@@ -1167,12 +1168,17 @@ export class Orchestrator {
    * failure path — reconcileValues leaves an absent chip's value untouched, whereas an
    * empty id list would delete the user's stored selection. Erring toward keeping a stale
    * value is right here: the next real listItems (picker, build) reconciles it properly.
+   *
+   * Item aliases (ChipItem.aliases, ADR-026) come along so reconcile can rename a former
+   * id instead of dropping it.
    */
-  private async gatherValidItems(
-    projects: ProjectInfo[],
-  ): Promise<Record<string, Record<string, string[]>>> {
+  private async gatherValidItems(projects: ProjectInfo[]): Promise<{
+    valid: Record<string, Record<string, string[]>>;
+    aliases: Record<string, Record<string, Record<string, string>>>;
+  }> {
     const scanned = new Map(projects.map((p) => [p.id, p]));
     const result: Record<string, Record<string, string[]>> = {};
+    const aliases: Record<string, Record<string, Record<string, string>>> = {};
     for (const projectId of this.store.getSelectedProjectIds()) {
       const project = scanned.get(projectId);
       if (!project) {
@@ -1193,13 +1199,18 @@ export class Orchestrator {
             continue; // no answer (e.g. an unconfigured tree) — see below
           }
           byChip[chip.id] = items.map((item) => item.id);
+          for (const item of items) {
+            for (const alias of item.aliases ?? []) {
+              ((aliases[projectId] ??= {})[chip.id] ??= {})[alias] = item.id;
+            }
+          }
         } catch {
           // chip unavailable — omit so reconcile leaves its value untouched
         }
       }
       result[projectId] = byChip;
     }
-    return result;
+    return { valid: result, aliases };
   }
 
   private activeContext(): { project: ProjectInfo; adapter: LanguageAdapter } | undefined {

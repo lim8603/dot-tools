@@ -12,14 +12,14 @@ import {
   parseMsbuildVersion,
   parseSlnProjects,
   parseSlnxProjects,
-  parseSolutionConfigurations,
-  solutionPlatformFor,
   parseTargetPathOutput,
   parseVcxprojConfigurations,
   resolveSlnRef,
-  solutionDirProperty,
+  solutionProperties,
   targetPathArgs,
+  userMsbuildProperties,
 } from '../../adapters/vs/vsBridge';
+import { parseSolution } from '../../adapters/vs/vsSolution';
 
 const SLN = `Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
@@ -136,19 +136,20 @@ describe('parseSlnProjects / parseSlnxProjects', () => {
   });
 });
 
-describe('parseSolutionConfigurations', () => {
+describe('solution configuration lists (parseSolution, ADR-026)', () => {
   it('reads the SolutionConfigurationPlatforms section of a .sln', () => {
-    const { configurations, platforms } = parseSolutionConfigurations(SLN, 'sln');
+    const { configurations, platforms } = parseSolution(SLN, 'sln');
     assert.deepEqual(configurations, ['Debug', 'Release']);
     assert.deepEqual(platforms, ['x64', 'Win32']);
   });
   it('reads BuildType/Platform elements of a .slnx', () => {
-    const { configurations, platforms } = parseSolutionConfigurations(SLNX, 'slnx');
+    const { configurations, platforms } = parseSolution(SLNX, 'slnx');
     assert.deepEqual(configurations, ['Debug', 'Release']);
     assert.deepEqual(platforms, ['x64']);
   });
-  it('degrades to empty lists on content without the sections', () => {
-    assert.deepEqual(parseSolutionConfigurations('garbage', 'sln'), { configurations: [], platforms: [] });
+  it('degrades to empty lists on a .sln without the sections', () => {
+    const { configurations, platforms, members } = parseSolution('garbage', 'sln');
+    assert.deepEqual({ configurations, platforms, members }, { configurations: [], platforms: [], members: [] });
   });
 });
 
@@ -230,18 +231,59 @@ describe('msbuild argument assembly', () => {
       '-p:Platform=Win32',
     ]);
   });
-  it('member projects carry /p:SolutionDir with a trailing separator (build + eval agree)', () => {
-    assert.equal(solutionDirProperty('C:\\src\\demo'), '/p:SolutionDir=C:\\src\\demo\\');
-    assert.equal(solutionDirProperty('C:\\src\\demo\\'), '/p:SolutionDir=C:\\src\\demo\\');
-    assert.deepEqual(msbuildBuildArgs('app\\app.vcxproj', 'Debug', 'x64', 'C:\\src\\demo'), [
+  it('solution macros match what msbuild x.sln hands each project (ADR-026)', () => {
+    assert.deepEqual(solutionProperties('C:\\src\\my demo\\demo.sln'), [
+      'SolutionDir=C:\\src\\my demo\\',
+      'SolutionExt=.sln',
+      'SolutionFileName=demo.sln',
+      'SolutionName=demo',
+      'SolutionPath=C:\\src\\my demo\\demo.sln',
+    ]);
+    // .slnx and a dotted solution name: only the last extension is the extension.
+    assert.deepEqual(solutionProperties('D:/w/Acme.Core.slnx').slice(1, 4), [
+      'SolutionExt=.slnx',
+      'SolutionFileName=Acme.Core.slnx',
+      'SolutionName=Acme.Core',
+    ]);
+  });
+  it('properties land as /p: on build and -p: on eval, in order (build + eval agree)', () => {
+    const props = ['SolutionDir=C:\\src\\demo\\', 'SolutionName=demo', 'Flavor=3'];
+    assert.deepEqual(msbuildBuildArgs('app\\app.vcxproj', 'Debug', 'x64', props), [
       'app\\app.vcxproj',
       '/p:Configuration=Debug',
       '/p:Platform=x64',
       '/p:SolutionDir=C:\\src\\demo\\',
+      '/p:SolutionName=demo',
+      '/p:Flavor=3',
       '/m',
       '/nologo',
     ]);
-    assert.deepEqual(targetPathArgs('app\\app.vcxproj', 'Debug', 'x64', 'C:\\src\\demo')[4], '-p:SolutionDir=C:\\src\\demo\\');
+    assert.deepEqual(targetPathArgs('app\\app.vcxproj', 'Debug', 'x64', props).slice(4), [
+      '-p:SolutionDir=C:\\src\\demo\\',
+      '-p:SolutionName=demo',
+      '-p:Flavor=3',
+    ]);
+  });
+  it('a solution member target goes in as /t: (ADR-026)', () => {
+    assert.deepEqual(msbuildBuildArgs('C:\\s\\demo.sln', 'Debug', 'x86', ['Flavor=3'], 'Libs\\My_Lib:Clean'), [
+      'C:\\s\\demo.sln',
+      '/p:Configuration=Debug',
+      '/p:Platform=x86',
+      '/p:Flavor=3',
+      '/t:Libs\\My_Lib:Clean',
+      '/m',
+      '/nologo',
+    ]);
+  });
+  it('user MSBuild properties: blanks dropped, a pasted /p: prefix stripped', () => {
+    assert.deepEqual(userMsbuildProperties([' A=1 ', '', '/p:B=2', '-P:C=3', '/property:D=4', '   ']), [
+      'A=1',
+      'B=2',
+      'C=3',
+      'D=4',
+    ]);
+    assert.deepEqual(userMsbuildProperties(undefined), []);
+    assert.deepEqual(userMsbuildProperties('A=1'), []); // not a list → ignored
   });
 });
 
@@ -278,6 +320,8 @@ describe('VsBridge (exec-injected)', () => {
     assert.equal(await bridge.evalTargetPath('C:\\src\\app.vcxproj', 'Debug', 'x64'), 'C:\\out\\app.exe');
     assert.equal(bridge.peekTargetPath('C:\\src\\app.vcxproj', 'Debug', 'x64'), 'C:\\out\\app.exe');
     assert.equal(bridge.peekTargetPath('C:\\src\\app.vcxproj', 'Release', 'x64'), undefined);
+    // Different properties are a different evaluation (they can move OutDir) — not a cache hit.
+    assert.equal(bridge.peekTargetPath('C:\\src\\app.vcxproj', 'Debug', 'x64', ['SolutionName=demo']), undefined);
   });
 
   it('falls back to PATH msbuild when vswhere is absent, and reports absent when neither works', async () => {
@@ -338,15 +382,5 @@ describe('VsBridge (exec-injected)', () => {
     assert.equal(bridge.peekTargetPath('a.vcxproj', 'Debug', 'x64'), undefined);
     await bridge.checkToolchain();
     assert.equal(probes, 2); // re-probed after invalidation
-  });
-});
-
-describe('solutionPlatformFor (R-4)', () => {
-  it('maps a member Win32 to the solution x86 (and back), else keeps the name', () => {
-    assert.equal(solutionPlatformFor('Win32', ['x64', 'x86']), 'x86');
-    assert.equal(solutionPlatformFor('x86', ['Win32']), 'Win32');
-    assert.equal(solutionPlatformFor('x64', ['x64', 'x86']), 'x64');
-    assert.equal(solutionPlatformFor('Win32', ['Win32', 'x64']), 'Win32');
-    assert.equal(solutionPlatformFor('ARM64', ['x64']), 'ARM64');
   });
 });

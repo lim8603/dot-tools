@@ -16,22 +16,41 @@ import type { ChipValue } from './types';
  * listItems was not gathered, or failed). A multiSelect keeps its still-valid ids
  * and is dropped only when none remain; a single value is dropped when invalid.
  *
- * Returns the cleaned values plus the chip ids whose value changed (for a one-shot
+ * `aliases[chipId][formerId]` names the item a former id now means (ChipItem.aliases,
+ * ADR-026): such a value is renamed, not dropped, and reported in `renamed`.
+ *
+ * Returns the cleaned values plus the chip ids whose value was dropped (for a one-shot
  * toast, E10).
  */
 export function reconcileValues(
   values: Record<string, ChipValue>,
   valid: Record<string, string[]>,
-): { values: Record<string, ChipValue>; removed: string[] } {
+  aliases: Record<string, Record<string, string>> = {},
+): {
+  values: Record<string, ChipValue>;
+  removed: string[];
+  renamed: Array<{ chipId: string; from: string; to: string }>;
+} {
   const result: Record<string, ChipValue> = {};
   const removed: string[] = [];
+  const renamed: Array<{ chipId: string; from: string; to: string }> = [];
 
-  for (const [chipId, value] of Object.entries(values)) {
+  for (const [chipId, stored] of Object.entries(values)) {
     const allowed = valid[chipId];
     if (!allowed) {
-      result[chipId] = value; // not reconcilable this pass — keep as-is
+      result[chipId] = stored; // not reconcilable this pass — keep as-is
       continue;
     }
+    // Rename former ids first, so an aliased value counts as valid below.
+    const rename = (id: string): string => {
+      const to = allowed.includes(id) ? undefined : aliases[chipId]?.[id];
+      if (to !== undefined && allowed.includes(to)) {
+        renamed.push({ chipId, from: id, to });
+        return to;
+      }
+      return id;
+    };
+    const value: ChipValue = Array.isArray(stored) ? [...new Set(stored.map(rename))] : rename(stored);
 
     if (Array.isArray(value)) {
       const kept = value.filter((id) => allowed.includes(id));
@@ -51,7 +70,7 @@ export function reconcileValues(
     }
   }
 
-  return { values: result, removed };
+  return { values: result, removed, renamed };
 }
 
 /**
