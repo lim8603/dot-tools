@@ -46,6 +46,18 @@
 - **`.slnx` 대응**: 규칙 없으면 vcxproj 기본(x86 → Win32, Any CPU → x64, 나머지·구성은 같은 이름). 구성 · 플랫폼을 선언하지 않으면 `Debug|Any CPU` · `Release|Any CPU`. 규칙(`BuildType` · `Platform` · `Build`)은 순서와 무관하게 **더 구체적인 규칙**이 이기고, 동점이면 구성을 지정한 규칙이 플랫폼을 지정한 규칙을 이긴다. `Solution`이 없는 규칙은 `*|*`.
 - **빌드 제외 멤버**(구성표 `Build.0` 없음 · `.slnx` `Build Project="false"`)를 `/t:`로 지정하면 다른 프로젝트들이 「대상 없음」(MSB4057)으로 실패한다 → 빌드 · Clean 전에 「이 솔루션 구성에서는 빌드하지 않는 프로젝트」라고 알리고 멈춘다(VS도 이 경우 건너뛴다).
 
+## 리뷰 후속 실측과 보완 (세션 #028, 2026-11-28, MSBuild 18.12)
+
+세션 #026 코드 리뷰(R26-01~10)를 처리하며 다시 쟀다. 결정 1~5는 그대로다. 결정 3의 「재현」 범위만 실측대로 넓혔다.
+
+- **예약 이름**: 고유 이름 전체가 `Build` · `Clean` · `Rebuild` · `Publish`(대소문자 무관)이면 MSBuild가 `Solution:<이름>`으로 바꾼다. Clean은 `Solution:<이름>:Clean`이다. 폴더 안(`Libs\Build`)은 그대로다. `.sln` · `.slnx`가 같다.
+- **솔루션 자체 타깃과 겹치는 이름**(`Restore` · `ValidateProjects` · `GetSolutionConfigurationContents` 등, `_`로 시작하는 NuGet 내부 타깃 포함): 빌드 타깃은 metaproj의 것이 이긴다. `:Clean`은 프로젝트의 것이다. 이런 멤버의 빌드는 쉼표 이름과 같이 직접 호출(솔루션 문맥)로 되돌리고 경고를 띄운다.
+- **솔루션 빌드가 프로젝트에 넘기는 값은 일곱 개다**(metaproj `Properties=`): 구성 · 플랫폼 외에 `BuildingSolutionFile=true` · `CurrentSolutionConfigurationContents` · 솔루션 매크로 다섯. 직접 호출(실행 경로 평가 · 「이 프로젝트만」 Clean)에 일곱 개를 모두 넘긴다. 첫 판은 다섯 개만 넘겨, 앞의 두 값에 따라 출력 폴더가 바뀌는 프로젝트에서 Build와 Run · Clean이 다른 경로를 봤다(R26-02).
+- **`CurrentSolutionConfigurationContents`**: MSBuild가 만드는 모양(`<SolutionConfiguration>` 안에 프로젝트마다 GUID · 절대 경로 · 빌드 여부 · 프로젝트 구성 · 빌드되는 의존 프로젝트)대로 만든다. `.sln` 실측 출력과 글자까지 같다(단위 테스트 기댓값). `.slnx`는 MSBuild가 GUID를 내부에서 지어내므로 대신 쓰는 GUID로 맞춘다. 읽는 쪽(AssignProjectConfiguration)은 절대 경로로도 찾으므로 결과가 같다. 명령줄로는 `%XX` 이스케이프(`% ; , " CR LF`)로 넘기고, 실측에서 값이 그대로 도착했다. MSBuild가 솔루션을 거쳐 이 값을 내주게 하는 방법은 막혀 있다. 솔루션에 `-getTargetResult`를 걸 수 없고(MSB1063), MSBuild 태스크는 `.slnx`를 읽지 못한다(MSB4068).
+- **사용자 `Configuration=` · `Platform=` 속성**: 솔루션 빌드에서는 이 두 값이 **솔루션 구성**을 고르고, 프로젝트는 대응표의 구성을 받는다. 직접 호출도 같게 했다. 대응 · 빌드 제외 판정 · 구성 XML은 이 두 값을 반영한 솔루션 구성으로 정한다. 직접 호출에는 이 두 값을 빼고 나머지 사용자 속성을 맨 뒤에 붙인다(R26-04).
+- **「이 프로젝트만」 Clean**: 프로젝트를 직접 부르면 MSBuild의 `CleanReferencedProjects`가 `<ProjectReference>`까지 정리한다(조건은 `BuildingInsideVisualStudio != true`). `BuildProjectReferences=false`로 막는다. VS의 「프로젝트만 → 정리만」과 같다. 빼면 참조 lib가 지워지는 것을 통합 테스트로 확인했다.
+- **이름 비교**: 솔루션 구성 이름(`.slnx` 규칙 · `.sln` 대응표 · 조합 존재)은 대소문자를 무시한다(R26-08). 멤버 경로는 `.`과 안쪽 `..`를 푼 뒤 비교한다. 앞쪽 `..`는 남긴다(R26-07). 분류(`classifyVsManifests`)도 같은 파서를 쓴다.
+
 ## Alternatives (대안)
 
 | 대안 | 기각 이유 |

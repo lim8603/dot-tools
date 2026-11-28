@@ -154,3 +154,13 @@
 - 검증: tsc · eslint Pass, unit 446, 통합 단일 35 + 1 pending(POSIX 전용), 멀티루트 4.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 15 files, 266.13 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `VS_NOT_IN_CONFIGURATION` · `msbuildProperties` · `SolutionName=` · `aliases` 존재.
 - 미확인: 제보한 회사 실제 프로젝트에서의 빌드(Human 몫 — 업무 레포). 게시(push · 태그 · GitHub Release · Marketplace)는 Human 확인 대기.
+
+### EV-029 갱신 — 세션 #026 리뷰 지적 R26-01~10 처리 (세션 #028, 2026-11-28)
+
+- 실측(MSBuild 18.12, `MSBuildEmitSolution=1`): 예약 이름 → `Solution:<이름>`(대소문자 무관, `.sln`·`.slnx` 같음) · metaproj 자체 타깃과 겹치는 이름 · `.slnx` 생성 GUID · `GetSolutionConfigurationContents` 출력 · `%XX` 이스케이프 왕복. 상세 ADR-026 「리뷰 후속 실측과 보완」.
+- 회귀 통합 테스트 `vsReviewRegressions.test.ts`(실제 MSBuild · 공백 든 경로 · VS Code 태스크 실행) 7건: R26-01 · 02 · 03/07/08 · 04 · 05 · 09 · 10. **수정 전 코드로 7건 모두 실패 → 수정 후 7건 통과**를 같은 세션에서 확인.
+- 단위: `vsSolution.test.ts` 리뷰 회귀 6건(구성 XML 기댓값 = `.sln` 실측 출력) · `vsBridge.test.ts` 3건 · `stateStoreAliases.test.ts` 3건(R26-06, 수정 전 1건 실패 확인).
+- 리뷰 밖 발견: 「이 프로젝트만」 Clean이 `<ProjectReference>` 프로젝트까지 정리(v1.3.0부터). `BuildProjectReferences=false`로 수정. 빼고 돌리면 R26-02 테스트의 「참조 lib 유지」가 실패하는 것을 확인.
+- 검증: tsc · eslint · `git diff --check` Pass, unit 459, 통합 단일 42 + 1 pending(POSIX 전용), 멀티루트 4.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 268.63 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `BuildingSolutionFile=true` · `CurrentSolutionConfigurationContents=` · `BuildProjectReferences=false` · `Solution:` 존재.
+- 미확인: 회사 실제 솔루션 실사용(Human 몫), 실제 Debug 세션 시작(cppvsdbg — 경로 계산은 Run과 같은 `resolveExecutable`로 확인), R26-07 대체 경로 경고 토스트의 화면 표시.

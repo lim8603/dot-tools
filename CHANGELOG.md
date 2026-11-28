@@ -15,7 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   (`MSBuild app.sln /t:<project>`), exactly as Visual Studio builds one project — the
   solution macros, the configuration mapping (x86 → Win32) and the build order of the
   projects it depends on all come from MSBuild. Run and Debug find the executable the same
-  way.
+  way: the path lookup hands the project everything a solution build does (including
+  `BuildingSolutionFile` and the solution configuration contents), so it names the file the
+  build wrote even when the output directory depends on those values.
+- **Visual Studio: "Clean <project>" also cleaned the projects it references.** A
+  `<ProjectReference>` was cleaned along with the project (MSBuild cleans references when a
+  project is built directly). It now cleans that project only, as Visual Studio's
+  Project Only → Clean Only does.
 
 ### Changed
 
@@ -25,7 +31,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Visual Studio: building a project also builds the projects it depends on in the
   solution**, as in Visual Studio. "Clean <project>" still cleans that project only.
 - **Visual Studio: a project the selected solution configuration does not build** (unticked
-  in the Configuration Manager) now says so, instead of an unrelated MSBuild error.
+  in the Configuration Manager, or not part of it) now says so, instead of an unrelated
+  MSBuild error — for Build and for "Clean <project>" alike. A configuration/platform pair
+  the solution does not have is reported the same way, and the chips start on a pair the
+  solution has.
+- **Visual Studio: `Configuration=` / `Platform=` in the MSBuild properties pick the
+  solution configuration** for a project inside a solution, exactly as they do on
+  `msbuild app.sln` — the project's own configuration then comes from the solution's
+  mapping, for Build, Run, Debug and Clean alike.
 
 ### Added
 
@@ -36,8 +49,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Known issues
 
 - A Visual Studio project whose name contains a comma cannot be named in MSBuild's `/t:`
-  (the comma separates targets), so it still builds on its own — with the solution macros
-  and configuration mapping passed along.
+  (the comma separates targets), and one named like the solution's own targets (`Restore`,
+  `ValidateProjects`, …) is shadowed by them. Such a project still builds on its own — in
+  its solution's context, with the configuration mapping passed along — and a warning says
+  so; projects it depends on in the solution are not built first. (A project named `Build`,
+  `Clean`, `Rebuild` or `Publish` is fine: MSBuild renames its target and DevSwitcher
+  follows.)
 
 ## [1.4.0] - 2026-11-19
 

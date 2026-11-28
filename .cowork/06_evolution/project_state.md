@@ -18,16 +18,16 @@
 | 협업 실행 모드 | solo |
 | 현재 Phase | **Evolve** — v1.4.0 Marketplace·GitHub Release 게시 완료(2026-11-19, #024) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
-| 활성 Milestone | **MS-024** VS 솔루션 멤버를 솔루션 문맥에서 빌드(v1.5.0) — **Review**, 게시만 남음(Human 확인 대기) |
-| 활성 Task | TASK-074~077 Done · **TASK-078 Review**(게시 대기) |
+| 활성 Milestone | **MS-024** VS 솔루션 멤버를 솔루션 문맥에서 빌드(v1.5.0) — **Review**, 리뷰 지적 R26-01~10 처리 완료(#028, `a57af40`) · **보완 리뷰 대기** → 게시 |
+| 활성 Task | TASK-074~077 Done · **TASK-078 Review**(보완 리뷰 대기) |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
-| 마지막 갱신일 | 2026-11-27 |
+| 마지막 갱신일 | 2026-11-28 |
 | 마지막 갱신자 | AI |
-| 참조 세션 로그 | session_2026-11-27_025.md |
-| 최신 배포 | **v1.4.0 Marketplace·GitHub Release 완료**(2026-11-19). **v1.5.0 패키징 완료 · 미게시**(`release/devswitcher-tools-1.5.0.vsix` 266.13 KB, 브랜치 `feature/ms-024-vs-solution-context`, EV-029) |
+| 참조 세션 로그 | session_2026-11-28_028.md |
+| 최신 배포 | **v1.4.0 Marketplace·GitHub Release 완료**(2026-11-19). **v1.5.0 패키징 완료 · 미게시**(`release/devswitcher-tools-1.5.0.vsix` 268.63 KB, #028 재생성, 브랜치 `feature/ms-024-vs-solution-context`, EV-029) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
 - `팀 구성`: `1인` / `확정팀` / `사전배분`
@@ -42,6 +42,8 @@
 
 ### 한 줄 상태
 
+- **세션 #028 (2026-11-28): #026 리뷰 지적 R26-01~10 처리 완료 · v1.5.0 VSIX 재생성(미게시).** MSBuild 18.12 재실측: 예약 이름 `Build/Clean/Rebuild/Publish` → `Solution:<이름>`, metaproj 자체 타깃과 겹치는 이름은 직접 빌드 + 경고, 솔루션 빌드가 넘기는 값 7개 중 빠졌던 `BuildingSolutionFile` · `CurrentSolutionConfigurationContents`(MSBuild와 같은 모양, `%XX` 이스케이프)를 직접 호출에 추가, 사용자 `Configuration=`/`Platform=`은 솔루션 구성을 고름, `.slnx` 주석 · 작은따옴표 · `./` · 대소문자, 존재하는 조합으로 기본값, 비활성 구성 오버레이 이전, 빌드 제외 멤버 Clean 차단, 저장 직후 솔루션 다시 읽기. 리뷰 밖 발견: 「이 프로젝트만」 Clean이 ProjectReference까지 정리 → `BuildProjectReferences=false`. 회귀 통합 7건(수정 전 7 실패 → 후 7 통과). unit 459 · 통합 단일 42 · 멀티루트 4. ADR-026 보완 절.
+- **세션 #026 (2026-11-27): MS-024 게시 전 코드 리뷰 완료.** 높음 2건 · 중간 7건 · 낮음 1건. 높은 수위는 예약 멤버 이름의 전체 솔루션 Clean 실행과 솔루션 속성 누락으로 인한 Build·Run·Clean 경로 불일치. 전체 지적과 재현 절차는 세션 로그 #026.
 - **세션 #025 (2026-11-27): MS-024 구현 완료 · v1.5.0 패키징(미게시).** VS 실사용 제보(멤버 단독 빌드 시 `$(SolutionName)` 미정의)를 증상 수정하다 Human 지적으로 근본 수정으로 전환 — INT-003(유지보수) 신설, ADR-026: 멤버는 솔루션을 거쳐 빌드(`MSBuild <sln> /t:<타깃>`), 칩=솔루션 구성, 경로 평가만 솔루션 문맥 재현, `ChipItem.aliases`로 저장 선택 이전, MSBuild 속성 입력. MSBuild 18 metaproj 실측(타깃 이름 · .slnx 대응 · MSB4057 · `:Clean`이 의존까지 정리). unit 446 · 통합 단일 35 · 멀티루트 4. 낡은 기록 정리(MS-014/018 Done · MS-023 행 소급).
 - **세션 #024 (2026-11-19): v1.4.0 게시 완료.** Human 일괄 리뷰 → 결정 3건 권고대로 승인(v1.4.0 · Node 셸 고정 ADR-023 · 빌드 이벤트 정책). `fix/review-backlog` main FF(`92dac37`) · 태그 · GitHub Release · Marketplace. unit 428 · 통합 단일 15 + 멀티루트 3 · 격리 설치 스모크(EV-028). v1.3.3 프리셋 수정은 Human이 회사 레포에서 실사용 확인. 배포 후 미확인 5건을 통합 테스트로 해소(VS Clean 실 MSBuild · 멀티루트 상태 이전 · 빌드 이벤트 정책 · 설정 패널 입력 보존 헤드리스 Chrome · 가져오기 QuickPick) → 통합 단일 24 + 멀티루트 4. 확인 주체 정정(회사 밖 언어·UI 확인은 AI 몫) · 공유 데스크톱 SendKeys 사고(안티패턴 #24) · `.claude/settings.json` 허용 목록.
 - **세션 #023 (2026-11-18): v1.3.3 게시 + 리뷰 이월 R-1~R-5 처리(미배포).** 후반: Node 인자 `a|b` 명령 주입을 3셸 실측으로 확인해 셸 고정+자체 이스케이프(ADR-023), CMake 칩 조회 문맥·플랫폼별 빌드 폴더(ADR-024), 멀티루트 폴더 접두 id·상태 자동 이전(ADR-025), 어댑터·core·UI 소결함 11건. unit 428·통합 단일 15+멀티루트 3(신설). 처리 리포트 `members/Seunghyun/workspace/report_2026-11-18_review-backlog.md`. 전반: v1.3.3 게시 완료. 실사용 제보(공유 프리셋 파일만 include하는 모듈이 프리셋 0개 → `cmake -S . -B build`로 추락)를 cmake 규약대로 해석하도록 수정(TASK-067, 실제 cmake 4.4와 목록·순서·binaryDir 대조 일치). 이어 독립 리뷰 3영역 36건 중 18건 반영(TASK-068) — 매니페스트 저장 시 캐시 무효화, 소스 포함 폴더 삭제 거부, 그룹 형제 정리, Clean 무구성, CMake 재구성·`-B`, Cargo example·멤버 캐시, Go `-e`, Python venv, Run args, 프로필 검증, ::1 준비 감지, Stop. unit 404·통합 11. 이월 R-1~R-5.
@@ -51,7 +53,7 @@
 
 ### 현재 작업 스트림
 
-- **MS-024**(INT-003, ADR-026): 구현 · 검증 · 문서 · VSIX 완료(EV-029). 남은 것 = 게시(main 병합 · 태그 · GitHub Release · Marketplace) — Human 확인 대기.
+- **MS-024**(INT-003, ADR-026): 구현 · 검증 · 문서 · VSIX 완료(EV-029). 리뷰 지적 처리 · 회귀 검증 완료(#028, 코드 `a57af40`). 남은 것 = 같은 항목 보완 리뷰 → 게시(Human 확인).
 - 브랜치 `feature/ms-024-vs-solution-context`: 계획 `7053e9d` · 구현 `6a2b00c` · 릴리즈 문서 커밋. main 미병합 · 미푸시.
 
 ---
@@ -61,7 +63,7 @@
 
 | Task ID | 제목 | 담당 | 상태 | 마지막 갱신일 | 다음 액션 |
 |---------|------|------|------|---------------|-----------|
-| TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | AI | Review | 2026-11-27 | Human 확인 후 main FF · `v1.5.0` 태그 push · GitHub Release(VSIX 첨부) · `vsce publish` |
+| TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | AI | Review | 2026-11-28 | 보완 리뷰(R26-01~10 같은 항목, 요청은 세션 로그 #028) → Human 확인 후 main FF · 태그 · Release · `vsce publish` |
 | — | (TASK-074~077 Done — EV-029) | — | — | — | — |
 
 > 과거 완료 Task 상세는 task_registry 및 state_archive.md의 #022 하베스트 참조.
@@ -73,8 +75,8 @@
 
 ## 다음 시작점
 
-1. **MS-024 코드 리뷰(Human 요청, 게시보다 먼저)** — 범위 · 볼 곳은 세션 로그 `session_2026-11-27_025.md` 「다음 세션: 코드 리뷰 요청」. 결함은 TASK-078 안에서 고치고 EV-029 갱신.
-2. v1.5.0 게시(리뷰 후 Human 확인): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `npm run package:vsix` 산출물로 `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
+1. **MS-024 보완 리뷰** — #026과 같은 항목(R26-01~10)으로 #028 처리를 다시 본다. 범위 · 볼 곳은 세션 로그 `session_2026-11-28_028.md` 「다음 세션: 보완 리뷰 요청」. 대상 `802763a..a57af40`. **리뷰 전에는 게시하지 않는다.**
+2. v1.5.0 게시(Human 확인): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
 3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -165,7 +167,7 @@
 
 | ID | 내용 | 대응 상태 | 비고 |
 |----|------|-----------|------|
-| 없음 | - | - | - |
+| MS-024 | 멤버 Build 시 전체 Clean 실행 가능 · Build와 Run/Debug/Clean의 경로 불일치 | Closed | 세션 #026 R26-01 · R26-02 → #028 수정 · 회귀 통합 테스트(EV-029 갱신) |
 
 - `대응 상태`: `Open` / `Mitigating` / `Closed`
 
