@@ -40,6 +40,7 @@
 - 도구별 승인 방식, 진입점 동기화, 프레임워크 업그레이드 운영은 `.cowork/01_cowork_protocol/tooling_environment_guide.md`와 이 진입점 문서를 함께 따른다.
 - Human의 최종 결정을 존중하며, AI의 우려 표명은 1회로 제한한다.
 - 코딩 컨벤션은 `.cowork/04_implementation/coding_convention.md`를 따른다.
+- 다른 세션(다른 에이전트)과의 리뷰 요청 · 회신은 Orca 메일로 한다 — 공통 계약 `.cowork/01_cowork_protocol/tooling_environment_guide.md` §6. 요청서를 쓰면 바로 보내고, 리뷰 세션은 반드시 `orchestration reply`로 회신한다.
 
 ---
 
@@ -97,6 +98,17 @@ AI가 프로젝트 현황과 활성 Intent / Milestone, Task 목록을 브리핑
  # 반복 승인 없이 자동 실행 (신뢰할 수 있는 프로젝트에서만 사용)
 claude config set autoApprove true
 ```
+
+### 리뷰 요청 · 회신 (Orca, 개발 세션 쪽)
+
+공통 계약은 `.cowork/01_cowork_protocol/tooling_environment_guide.md` §6. 리뷰 요청서를 세션 로그에 쓰면(커밋 지시가 있으면 커밋까지) **그 턴에 바로** 리뷰 세션에 보낸다. 사람에게 붙여 넣을 문장을 건네는 것으로 끝내지 않는다.
+
+1. Orca CLI 경로 = `$env:ORCA_CLI_COMMAND`. 안내서는 `orca skills get orchestration`(필요 시 `orca-cli`)로 버전에 맞게 읽는다.
+2. 리뷰 세션 찾기: `orca agent list --json` → `repo`가 이 저장소이고 `agent`가 자기와 다른(기본 `codex`) 세션. 정확히 하나면 그것, 여럿이면 Human에게 묻는다.
+3. 본문을 파일로 쓴다(스크래치패드, Write 도구 — heredoc 금지). 요청서 위치 · 대상 커밋 범위 · 따로 판단받을 것 · 새 지적 접두사 · 게시 금지 · 「끝나면 `orca orchestration reply --id <이 메시지 id>`로 회신」.
+4. 보내기: `orca orchestration send --to orca_session_id:<리뷰 세션 id> --type question --subject "<마일스톤> 리뷰 요청 (<범위>)" --body-file <파일> --json` → 받은 `messageId`를 세션 로그에 남기고, `orca agent show <id> --json`으로 상대가 working으로 바뀌었는지만 확인한 뒤 **턴을 끝낸다**.
+5. 리뷰 세션이 없으면: `orca orchestration worker-start --environment local --worktree current --agent codex --spec-file <파일>`로 Codex 리뷰 작업자를 띄우고 턴을 끝낸다(결과는 `worker_done`으로 온다).
+6. 회신이 오면(채팅 메시지로 도착): 회신이 가리키는 리뷰 세션 로그를 읽고 Master에게 진단서로 보고한다. 지적 처리는 Master의 지시로 시작한다.
 
 ### 효과적인 컨텍스트 전달
 

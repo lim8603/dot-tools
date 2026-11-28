@@ -40,6 +40,7 @@
 - 도구별 승인 방식, 진입점 동기화, 프레임워크 업그레이드 운영은 `.cowork/01_cowork_protocol/tooling_environment_guide.md`와 이 진입점 문서를 함께 따른다.
 - Human의 최종 결정을 존중하며, AI의 우려 표명은 1회로 제한한다.
 - 코딩 컨벤션은 `.cowork/04_implementation/coding_convention.md`를 따른다.
+- 다른 세션(다른 에이전트)과의 리뷰 요청 · 회신은 Orca 메일로 한다 — 공통 계약 `.cowork/01_cowork_protocol/tooling_environment_guide.md` §6. 요청서를 쓰면 바로 보내고, 리뷰 세션은 반드시 `orchestration reply`로 회신한다.
 
 ---
 
@@ -88,6 +89,15 @@ AGENTS.md를 읽고 현재 프로젝트 상태에서 이번 세션을 시작해�
 ```
 
 AI가 프로젝트 현황과 활성 Intent / Milestone, Task 목록을 브리핑으로 보여주면, 원하는 작업을 선택하면 된다.
+
+### 리뷰 요청을 받았을 때 (Orca, 리뷰 세션 쪽)
+
+공통 계약은 `.cowork/01_cowork_protocol/tooling_environment_guide.md` §6. 개발 세션이 Orca 메일(제목 「… 리뷰 요청 …」, 보통 `question` 유형)로 리뷰를 요청하면:
+
+1. 메일이 가리키는 세션 로그의 「다음 세션: 리뷰 요청」 절대로 리뷰한다. 대상은 메일에 적힌 커밋 범위다. 코드 수정 · 커밋 · 게시는 하지 않는다.
+2. 결과는 **새 세션 로그**에 이전 리뷰와 같은 표(ID · 수위 · 내용 · 위치, 기존 지적 항목별 판정, 회귀)로 남기고, 상태 문서를 「리뷰 완료 · 처리 대기」로 동기화한다.
+3. **반드시 회신한다**: `orca orchestration reply --id <받은 메일 id> --body-file <파일> --json` (Orca CLI 경로 = `$env:ORCA_CLI_COMMAND`, 본문은 파일로). 본문 = 결론 한 줄(지적 건수 · 수위별), 세션 로그 파일 이름, 가장 높은 수위 1~3건 요약, 게시 가능 여부 판단. 채팅 화면에만 답하면 개발 세션이 받지 못한다.
+4. 요청서가 따로 판단을 구한 항목은 회신 본문에도 한 줄씩 답한다.
 
 ### 효과적인 컨텍스트 전달
 

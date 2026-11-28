@@ -40,6 +40,7 @@
 - 도구별 승인 방식, 진입점 동기화, 프레임워크 업그레이드 운영은 `.cowork/01_cowork_protocol/tooling_environment_guide.md`와 이 진입점 문서를 함께 따른다.
 - Human의 최종 결정을 존중하며, AI의 우려 표명은 1회로 제한한다.
 - 코딩 컨벤션은 `.cowork/04_implementation/coding_convention.md`를 따른다.
+- 다른 세션(다른 에이전트)과의 리뷰 요청 · 회신은 Orca 메일로 한다 — 공통 계약 `.cowork/01_cowork_protocol/tooling_environment_guide.md` §6. 요청서를 쓰면 바로 보내고, 리뷰 세션은 반드시 `orchestration reply`로 회신한다.
 
 ---
 
