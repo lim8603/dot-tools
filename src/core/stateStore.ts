@@ -175,9 +175,19 @@ export class StateStore {
       for (const chipId of reconciled.removed) {
         removed.push({ projectId, chipId });
       }
-      for (const { chipId, from, to } of reconciled.renamed) {
-        const byProfile = this.state.invocation[projectId];
-        if (chipId === 'profile' && byProfile?.[from] && !byProfile[to]) {
+    }
+
+    // Overlays follow every renamed profile, not only the selected one (R26-06): a stored
+    // `Retail` overlay must reach `Release` while `NativeDebug` → `Debug` is selected, or
+    // picking Release later shows an empty overlay and the old one is unreachable.
+    for (const [projectId, byProfile] of Object.entries(this.state.invocation)) {
+      const profiles = validItems[projectId]?.profile;
+      if (!profiles) {
+        continue; // not scanned this pass — keep as-is
+      }
+      for (const [from, to] of Object.entries(aliases[projectId]?.profile ?? {})) {
+        // Same rule as reconcileValues: only a former id that is no longer listed moves.
+        if (profiles.includes(to) && !profiles.includes(from) && byProfile[from] && !byProfile[to]) {
           byProfile[to] = byProfile[from];
           delete byProfile[from];
         }

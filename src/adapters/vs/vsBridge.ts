@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { DevSwitcherError } from '../../core/errors';
+import { parseSolution } from './vsSolution';
 
 /**
  * VsBridge — the MSBuild boundary layer for the Visual Studio adapter (MS-022, ADR-021).
@@ -84,25 +85,18 @@ export function filterGeneratedManifests(rels: string[], markerDirs: string[]): 
 // .sln / .slnx parsing — project references + solution configurations
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Project paths referenced by a classic `.sln` (as written — solution-relative,
- *  backslash-separated). All project types; the caller filters to .vcxproj (A안). */
+/** Project paths referenced by a classic `.sln` (solution-relative, normalized '/'),
+ *  solution folders excluded. All project types; the caller filters to .vcxproj (A안).
+ *  Read by the same parser as the solution model, so a project classified as a member is
+ *  always found again when it builds (R26-07). */
 export function parseSlnProjects(slnContent: string): string[] {
-  const paths: string[] = [];
-  const re = /^Project\("\{[^}]*\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"/gm;
-  for (let m = re.exec(slnContent); m; m = re.exec(slnContent)) {
-    paths.push(m[1]);
-  }
-  return paths;
+  return parseSolution(slnContent, 'sln').members.map((m) => m.path);
 }
 
-/** Project paths referenced by an XML `.slnx` (`<Project Path="…"/>`, solution-relative). */
+/** Project paths referenced by an XML `.slnx` (`<Project Path="…"/>`, solution-relative,
+ *  normalized '/'; comments skipped, either quote style — R26-03). */
 export function parseSlnxProjects(slnxContent: string): string[] {
-  const paths: string[] = [];
-  const re = /<Project\b[^>]*\bPath\s*=\s*"([^"]+)"/gi;
-  for (let m = re.exec(slnxContent); m; m = re.exec(slnxContent)) {
-    paths.push(m[1]);
-  }
-  return paths;
+  return parseSolution(slnxContent, 'slnx').members.map((m) => m.path);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -110,10 +104,12 @@ export function parseSlnxProjects(slnxContent: string): string[] {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Configurations + platforms from a vcxproj's ProjectConfigurations item group
- *  (`<ProjectConfiguration Include="Debug|x64">`). Order preserved, deduped. */
-export function parseVcxprojConfigurations(content: string): { configurations: string[]; platforms: string[] } {
+ *  (`<ProjectConfiguration Include="Debug|x64">`). Order preserved, deduped. `pairs` are
+ *  the declared combinations (`Debug|x64`), for defaults that exist together (R26-05). */
+export function parseVcxprojConfigurations(content: string): { configurations: string[]; platforms: string[]; pairs: string[] } {
   const configurations: string[] = [];
   const platforms: string[] = [];
+  const pairs: string[] = [];
   const re = /<ProjectConfiguration\b[^>]*\bInclude\s*=\s*"([^"|]+)\|([^"]+)"/gi;
   for (let m = re.exec(content); m; m = re.exec(content)) {
     if (!configurations.includes(m[1])) {
@@ -122,8 +118,11 @@ export function parseVcxprojConfigurations(content: string): { configurations: s
     if (!platforms.includes(m[2])) {
       platforms.push(m[2]);
     }
+    if (!pairs.includes(`${m[1]}|${m[2]}`)) {
+      pairs.push(`${m[1]}|${m[2]}`);
+    }
   }
-  return { configurations, platforms };
+  return { configurations, platforms, pairs };
 }
 
 /**
@@ -230,14 +229,23 @@ export function classifyVsManifests(entries: VsManifestEntry[]): VsManifestRole[
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * The solution macros for a member project, as `Name=Value` (ADR-026). `msbuild x.sln`
- * hands exactly these five to every project it builds (the generated metaproj's
- * `Properties=`, measured on MSBuild 18), and Visual Studio defines the same set. A
- * project built on its own gets none of them, so real-world projects that read
- * `$(SolutionName)` (conditional property-sheet imports) or `$(SolutionDir)` (OutDir,
- * library paths) silently lose values and fail with C4003/C2059 or LNK1104. Passing them
- * makes a single-project build see what a solution build sees. `SolutionDir` keeps its
- * trailing separator, as MSBuild defines it.
+ * A property value escaped the way MSBuild unescapes command-line properties (`%XX`).
+ * `/p:` splits on `;` (and a `"` is unquoted away), so a value DevSwitcher generates — a
+ * path with `;` or `,`, the solution configuration XML with its quotes and line breaks —
+ * would otherwise arrive cut or changed. Measured on MSBuild 18 through execFile: the XML
+ * round-trips exactly. The user's own properties are passed as written (they are
+ * MSBuild syntax already).
+ */
+export function msbuildEscape(value: string): string {
+  return value.replace(/[%;,"\r\n]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+}
+
+/**
+ * The solution macros for a member project, as `Name=Value` (ADR-026), escaped. Visual
+ * Studio defines the same set. A project built on its own gets none of them, so
+ * real-world projects that read `$(SolutionName)` (conditional property-sheet imports) or
+ * `$(SolutionDir)` (OutDir, library paths) silently lose values and fail with
+ * C4003/C2059 or LNK1104. `SolutionDir` keeps its trailing separator, as MSBuild defines it.
  */
 export function solutionProperties(solutionPath: string): string[] {
   const idx = Math.max(solutionPath.lastIndexOf('\\'), solutionPath.lastIndexOf('/'));
@@ -247,12 +255,89 @@ export function solutionProperties(solutionPath: string): string[] {
   const name = dot > 0 ? fileName.slice(0, dot) : fileName;
   const ext = dot > 0 ? fileName.slice(dot) : '';
   return [
-    `SolutionDir=${dir}`,
-    `SolutionExt=${ext}`,
-    `SolutionFileName=${fileName}`,
-    `SolutionName=${name}`,
-    `SolutionPath=${solutionPath}`,
+    `SolutionDir=${msbuildEscape(dir)}`,
+    `SolutionExt=${msbuildEscape(ext)}`,
+    `SolutionFileName=${msbuildEscape(fileName)}`,
+    `SolutionName=${msbuildEscape(name)}`,
+    `SolutionPath=${msbuildEscape(solutionPath)}`,
   ];
+}
+
+/**
+ * Everything `msbuild x.sln` hands each project it builds, besides Configuration/Platform
+ * — the generated metaproj's `Properties=` (measured on MSBuild 18): `BuildingSolutionFile`,
+ * `CurrentSolutionConfigurationContents` and the five solution macros. A member called
+ * directly (the TargetPath evaluation, "this project only" Clean) gets all seven, so a
+ * project that reads any of them sees the solution build's values (R26-02).
+ */
+export function solutionContextProperties(solutionPath: string, configurationContents: string): string[] {
+  return [
+    'BuildingSolutionFile=true',
+    `CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`,
+    ...solutionProperties(solutionPath),
+  ];
+}
+
+/** Split one `/p:` value into its `Name=Value` parts on `;` outside double quotes, the way
+ *  MSBuild does (`A=1;B="x;y"` is two properties). */
+function splitPropertyList(value: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let quoted = false;
+  for (const c of value) {
+    if (c === '"') {
+      quoted = !quoted;
+    }
+    if (c === ';' && !quoted) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += c;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
+}
+
+function propertyName(property: string): string {
+  const idx = property.indexOf('=');
+  return (idx === -1 ? property : property.slice(0, idx)).trim().toLowerCase();
+}
+
+/**
+ * The solution configuration a build actually uses: the chips, unless the user's own
+ * MSBuild properties set `Configuration` / `Platform` — the last one wins, as on MSBuild's
+ * command line (R26-04). For a member this picks the *solution* configuration; the
+ * project's own then comes from the solution's mapping, as in a solution build.
+ */
+export function effectiveConfiguration(
+  configuration: string,
+  platform: string,
+  userProperties: readonly string[],
+): { configuration: string; platform: string } {
+  let cfg = configuration;
+  let plat = platform;
+  for (const property of userProperties.flatMap(splitPropertyList)) {
+    const name = propertyName(property);
+    const value = property.slice(property.indexOf('=') + 1).trim().replace(/^"(.*)"$/, '$1');
+    if (name === 'configuration') {
+      cfg = value;
+    } else if (name === 'platform') {
+      plat = value;
+    }
+  }
+  return { configuration: cfg, platform: plat };
+}
+
+/**
+ * The user's properties as a solution build hands them to a member: everything except
+ * `Configuration` / `Platform`, which select the solution configuration and are then
+ * replaced by the mapped project configuration (R26-04).
+ */
+export function memberUserProperties(userProperties: readonly string[]): string[] {
+  return userProperties
+    .flatMap(splitPropertyList)
+    .filter((property) => !['configuration', 'platform'].includes(propertyName(property)));
 }
 
 /**

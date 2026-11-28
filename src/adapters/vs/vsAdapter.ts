@@ -1,4 +1,4 @@
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { folderRelative, projectRelPath } from '../../core/projectPath';
 import { DevSwitcherError } from '../../core/errors';
@@ -19,21 +19,27 @@ import {
   VsManifestEntry,
   classifyVsManifests,
   describeVcxprojType,
+  effectiveConfiguration,
   filterGeneratedManifests,
   manifestStem,
+  memberUserProperties,
   msbuildBuildArgs,
   parseVcxprojConfigurations,
+  solutionContextProperties,
   solutionProperties,
   userMsbuildProperties,
 } from './vsBridge';
 import {
   SolutionMember,
   SolutionModel,
+  defaultPair,
   findMember,
-  isTargetable,
+  findPair,
   memberAliases,
   memberConfig,
   parseSolution,
+  solutionConfigurationContents,
+  solutionTarget,
 } from './vsSolution';
 
 const bridge = new VsBridge();
@@ -52,12 +58,22 @@ const MSBUILD_PROPERTIES = 'msbuildProperties';
 interface VcxprojMeta {
   configurations: string[];
   platforms: string[];
+  /** Declared `cfg|plat` combinations (chip defaults that exist together, R26-05). */
+  pairs: string[];
   /** 'static library' / 'dynamic library' … for library vcxprojs; undefined = runnable. */
   libraryKind?: string;
 }
 
+/** A parsed solution and the file stamp it was read at (R26-10: a build right after a
+ *  save must not use the model from before it, ahead of the watcher's debounced rescan). */
+interface SolutionEntry {
+  model: SolutionModel;
+  stamp?: string;
+}
+
 const vcxprojCache = new Map<string, VcxprojMeta>(); // vcxproj fsPath → meta
-const solutionCache = new Map<string, SolutionModel>(); // .sln/.slnx fsPath → model
+const solutionCache = new Map<string, SolutionEntry>(); // .sln/.slnx fsPath → model
+const warnedFallbacks = new Set<string>(); // project id + reason, warned once per session
 
 /** Whether a project entry is a solution root (.sln/.slnx) rather than a vcxproj. */
 function isSolution(project: ProjectInfo): boolean {
@@ -96,19 +112,35 @@ async function vcxprojMeta(path: string): Promise<VcxprojMeta> {
   return meta;
 }
 
-/** A solution's model, re-read from disk on a cold cache; undefined when unreadable. */
+/** A file's modification stamp (mtime + size); undefined when it cannot be read. */
+async function fileStamp(uri: vscode.Uri): Promise<string | undefined> {
+  try {
+    const stat = await vscode.workspace.fs.stat(uri);
+    return `${stat.mtime}:${stat.size}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A solution's model, re-read from disk when the file changed since it was parsed (or on
+ *  a cold cache); undefined when unreadable. Costs one stat when nothing changed. */
 async function solutionModel(path: string): Promise<SolutionModel | undefined> {
   const cached = solutionCache.get(path);
   const kind = solutionKind(path);
-  if (cached || !kind) {
-    return cached;
+  if (!kind) {
+    return cached?.model;
   }
-  const content = await readManifest(vscode.Uri.file(path));
+  const uri = vscode.Uri.file(path);
+  const stamp = await fileStamp(uri);
+  if (cached && (stamp === undefined || stamp === cached.stamp)) {
+    return cached.model;
+  }
+  const content = await readManifest(uri);
   if (content === undefined) {
-    return undefined;
+    return cached?.model;
   }
   const model = parseSolution(content, kind);
-  solutionCache.set(path, model);
+  solutionCache.set(path, { model, stamp });
   return model;
 }
 
@@ -144,7 +176,7 @@ async function memberContext(project: ProjectInfo): Promise<MemberContext | unde
  *  prepareInvocation fill it). */
 function peekMemberContext(project: ProjectInfo): MemberContext | undefined {
   const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
-  return solutionPath ? contextFrom(project, solutionPath, solutionCache.get(solutionPath)) : undefined;
+  return solutionPath ? contextFrom(project, solutionPath, solutionCache.get(solutionPath)?.model) : undefined;
 }
 
 /** The active configuration (profile chip), default Debug. */
@@ -178,21 +210,40 @@ interface MsbuildCall {
   target?: string;
 }
 
+/** The solution configuration a selection builds — chips, overridden by the user's own
+ *  `Configuration=` / `Platform=` properties (R26-04). */
+function effectiveSolutionConfig(sel: Selection, config: InvocationConfig): { configuration: string; platform: string } {
+  return effectiveConfiguration(activeCfg(sel), activePlatform(sel), userProperties(config));
+}
+
 /**
- * A member .vcxproj called directly, in its solution's context (ADR-026): the project
- * configuration its solution maps the selection to, plus the solution macros a solution
- * build defines. The TargetPath evaluation always takes this path — MSBuild cannot answer
- * a property through a solution (MSB1063) — and so do the builds that cannot go through
- * the solution (an unreadable solution, a name with a comma).
+ * A member .vcxproj called directly, in its solution's context (ADR-026): what a solution
+ * build hands it — the project configuration the solution maps the *effective* solution
+ * configuration to, `BuildingSolutionFile`, `CurrentSolutionConfigurationContents` and the
+ * solution macros (R26-02) — then the user's properties except Configuration/Platform,
+ * which in a solution build select the solution configuration and do not reach the
+ * project as such (R26-04). The TargetPath evaluation always takes this path — MSBuild
+ * cannot answer a property through a solution (MSB1063) — and so do "this project only"
+ * Clean and the builds that cannot go through the solution (an unreadable solution, a
+ * name MSBuild offers no target for). An unreadable solution leaves only the macros.
  */
 function directMemberCall(project: ProjectInfo, sel: Selection, config: InvocationConfig, ctx: MemberContext | undefined): MsbuildCall {
   const solutionPath = solutionPathOf(project)!;
-  const choice = ctx ? memberConfig(ctx.member, activeCfg(sel), activePlatform(sel)) : undefined;
+  const effective = effectiveSolutionConfig(sel, config);
+  const choice = ctx ? memberConfig(ctx.member, effective.configuration, effective.platform) : undefined;
+  const context = ctx
+    ? solutionContextProperties(
+        solutionPath,
+        solutionConfigurationContents(ctx.model, effective.configuration, effective.platform, (path) =>
+          resolve(dirname(solutionPath), path),
+        ),
+      )
+    : solutionProperties(solutionPath);
   return {
     manifest: project.manifestPath,
-    configuration: choice?.configuration ?? activeCfg(sel),
-    platform: choice?.platform ?? activePlatform(sel),
-    properties: [...solutionProperties(solutionPath), ...userProperties(config)],
+    configuration: choice?.configuration ?? effective.configuration,
+    platform: choice?.platform ?? effective.platform,
+    properties: [...context, ...memberUserProperties(userProperties(config))],
   };
 }
 
@@ -214,10 +265,37 @@ function buildCall(project: ProjectInfo, sel: Selection, config: InvocationConfi
     return own;
   }
   const ctx = peekMemberContext(project);
-  if (ctx && isTargetable(ctx.member.target)) {
-    return { ...own, manifest: ctx.solutionPath, target: ctx.member.target };
+  const target = ctx ? solutionTarget(ctx.member, 'build') : undefined;
+  if (ctx && target) {
+    return { ...own, manifest: ctx.solutionPath, target };
   }
   return directMemberCall(project, sel, config, ctx);
+}
+
+/**
+ * Why a member builds on its own instead of through its solution (MS-024 risk table:
+ * say so rather than silently losing the solution's mapping and dependencies, R26-07).
+ * undefined when it goes through the solution, or is not a member.
+ */
+function fallbackReason(project: ProjectInfo, ctx: MemberContext | undefined): string | undefined {
+  const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
+  if (!solutionPath) {
+    return undefined;
+  }
+  if (!ctx) {
+    return (
+      `'${project.name}' was not found in ${basename(solutionPath)} (unreadable or unexpected solution file) — ` +
+      `building the project on its own with the solution's macros; solution dependencies are not built.`
+    );
+  }
+  if (!solutionTarget(ctx.member, 'build')) {
+    return (
+      `MSBuild has no solution target for '${project.name}' (its name has a comma or matches one of the ` +
+      `solution's own targets) — building the project on its own in its solution's context; ` +
+      `solution dependencies are not built.`
+    );
+  }
+  return undefined;
 }
 
 /** How MSBuild evaluates the built binary's path for this project (run/debug). */
@@ -229,23 +307,54 @@ function evalCall(project: ProjectInfo, sel: Selection, config: InvocationConfig
 }
 
 /**
- * Why the selected solution configuration does not build this member — Visual Studio's
- * Configuration Manager has it unchecked (no Build.0 / `Build Project="false"`), or the
- * configuration does not include it at all. MSBuild would fail with an unrelated
- * "target does not exist" (MSB4057, measured) — VS skips the project; we say why.
+ * Why the effective solution configuration (chips + the user's Configuration/Platform
+ * properties, R26-04) cannot build this project: the solution has no such configuration
+ * (R26-05), it does not include the member, or Visual Studio's Configuration Manager has
+ * the member unchecked (no Build.0 / `Build Project="false"`). MSBuild would fail with an
+ * unrelated "target does not exist" (MSB4057, measured) or MSB4126 — VS skips the project;
+ * we say why. Applies to build and to "this project only" Clean (R26-09).
  */
-function exclusionReason(project: ProjectInfo, sel: Selection, ctx: MemberContext | undefined): string | undefined {
-  if (!ctx) {
+function exclusionReason(
+  project: ProjectInfo,
+  sel: Selection,
+  config: InvocationConfig,
+  model: SolutionModel | undefined,
+  member: SolutionMember | undefined,
+): string | undefined {
+  if (!model) {
     return undefined;
   }
-  const choice = memberConfig(ctx.member, activeCfg(sel), activePlatform(sel));
-  if (choice?.build) {
-    return undefined;
+  const { configuration, platform } = effectiveSolutionConfig(sel, config);
+  const label = `${configuration}|${platform}`;
+  if (model.pairs.length > 0 && !findPair(model, configuration, platform)) {
+    return `The solution has no configuration ${label} — pick another configuration or platform.`;
   }
-  return (
-    `'${project.name}' is not built in the solution configuration ${activeCfg(sel)}|${activePlatform(sel)} — ` +
-    `tick it in Visual Studio's Configuration Manager, or pick another configuration.`
-  );
+  if (!member) {
+    return undefined; // the solution root itself: every project the configuration builds
+  }
+  const choice = memberConfig(member, configuration, platform);
+  if (!choice) {
+    return (
+      `'${project.name}' is not part of the solution configuration ${label} — ` +
+      `add it in Visual Studio's Configuration Manager, or pick another configuration.`
+    );
+  }
+  if (!choice.build) {
+    return (
+      `'${project.name}' is not built in the solution configuration ${label} — ` +
+      `tick it in Visual Studio's Configuration Manager, or pick another configuration.`
+    );
+  }
+  return undefined;
+}
+
+/** exclusionReason for a project, loading (and refreshing) its solution first. */
+async function exclusionFor(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<string | undefined> {
+  if (isSolution(project)) {
+    return exclusionReason(project, sel, config, await solutionModel(project.manifestPath), undefined);
+  }
+  const ctx = await memberContext(project);
+  return exclusionReason(project, sel, config, ctx?.model, ctx?.member);
 }
 
 function argsOf(call: MsbuildCall, target?: string): string[] {
@@ -268,6 +377,33 @@ async function chipItems(project: ProjectInfo, chip: 'configurations' | 'platfor
     return toItems(ctx.model[chip], memberAliases(ctx.model, ctx.member)[chip]);
   }
   return toItems((await vcxprojMeta(project.manifestPath))[chip]);
+}
+
+/** The combinations a project's chips can name together: the solution's for a root or a
+ *  member, the project's own declared ones when standalone. */
+async function chipPairs(project: ProjectInfo): Promise<{ configurations: string[]; platforms: string[]; pairs: string[] } | undefined> {
+  if (isSolution(project)) {
+    return solutionModel(project.manifestPath);
+  }
+  return (await memberContext(project))?.model ?? (await vcxprojMeta(project.manifestPath));
+}
+
+/**
+ * Seed values that exist together (R26-05): Debug and x64 when the solution (or project)
+ * has `Debug|x64`, otherwise an existing combination — not two independent defaults the
+ * solution never pairs (`Debug|x86` + `Release|x64` would seed `Debug|x64`). The platform
+ * follows the configuration already chosen, when there is one.
+ */
+async function chipDefault(project: ProjectInfo, chip: 'profile' | 'architecture', sel?: Selection): Promise<string | undefined> {
+  const known = await chipPairs(project);
+  if (known && known.pairs.length > 0) {
+    const chosen = typeof sel?.values.profile === 'string' ? sel.values.profile : undefined;
+    const pair = defaultPair(known, chip === 'architecture' ? chosen : undefined);
+    return chip === 'profile' ? pair.configuration : pair.platform;
+  }
+  const ids = (await chipItems(project, chip === 'profile' ? 'configurations' : 'platforms')).map((item) => item.id);
+  const preferred = chip === 'profile' ? 'Debug' : 'x64';
+  return ids.includes(preferred) ? preferred : ids[0];
 }
 
 /**
@@ -316,20 +452,14 @@ export const vsAdapter: LanguageAdapter = {
       // The solution's configurations for a root or member, the project's own
       // ProjectConfigurations when standalone; Debug/Release fallback when undeclared.
       listItems: async (project) => chipItems(project, 'configurations'),
-      defaultValue: async (project) => {
-        const ids = (await chipItems(project, 'configurations')).map((item) => item.id);
-        return ids.includes('Debug') ? 'Debug' : ids[0];
-      },
+      defaultValue: async (project) => chipDefault(project, 'profile'),
     },
     {
       id: 'architecture',
       icon: 'chip',
       label: 'Platform',
       listItems: async (project) => chipItems(project, 'platforms'),
-      defaultValue: async (project) => {
-        const ids = (await chipItems(project, 'platforms')).map((item) => item.id);
-        return ids.includes('x64') ? 'x64' : ids[0];
-      },
+      defaultValue: async (project, opts) => chipDefault(project, 'architecture', opts?.selection),
     },
   ],
 
@@ -361,10 +491,14 @@ export const vsAdapter: LanguageAdapter = {
     const kept = filterGeneratedManifests([...candidates.keys()], markerDirs);
 
     const entries: VsManifestEntry[] = [];
+    const stamps = new Map<string, string | undefined>(); // taken before the read: a save in between re-reads later
     for (const rel of kept) {
       const c = candidates.get(rel);
       if (!c) {
         continue;
+      }
+      if (c.kind !== 'vcxproj') {
+        stamps.set(rel, await fileStamp(c.uri));
       }
       const content = await readManifest(c.uri);
       if (content === undefined) {
@@ -384,7 +518,7 @@ export const vsAdapter: LanguageAdapter = {
       if (role.kind === 'vcxproj') {
         vcxprojCache.set(c.uri.fsPath, parseVcxprojMeta(content));
       } else {
-        solutionCache.set(c.uri.fsPath, parseSolution(content, role.kind));
+        solutionCache.set(c.uri.fsPath, { model: parseSolution(content, role.kind), stamp: stamps.get(role.rel) });
       }
       projects.push({
         id: `vs:${role.rel}`,
@@ -473,9 +607,17 @@ export const vsAdapter: LanguageAdapter = {
       const manifest = solutionPathOf(project) ?? project.manifestPath;
       args = msbuildBuildArgs(manifest, activeCfg(sel), activePlatform(sel), userProperties(config), 'Clean');
     } else {
-      // This project only, in its solution context — the same call the path lookup uses.
-      await memberContext(project); // warm the solution model for the sync call below
-      args = argsOf(evalCall(project, sel, config), 'Clean');
+      // This project only, in its solution context — the same call the path lookup uses
+      // (R26-02). A solution configuration that does not build the member stops here, as
+      // the build does (R26-09). BuildProjectReferences=false keeps MSBuild's
+      // CleanReferencedProjects from cleaning the project's ProjectReferences too: this
+      // scope promises "not the projects it depends on" (VS's Project Only → Clean Only).
+      const reason = await exclusionFor(project, sel, config); // also refreshes the solution model
+      if (reason) {
+        throw new DevSwitcherError('VS_NOT_IN_CONFIGURATION', reason);
+      }
+      const call = evalCall(project, sel, config);
+      args = argsOf({ ...call, properties: [...call.properties, 'BuildProjectReferences=false'] }, 'Clean');
     }
     const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), args, {
       cwd: dirname(project.manifestPath),
@@ -566,9 +708,15 @@ export const vsAdapter: LanguageAdapter = {
         'MSBuild was not found. Install Visual Studio (or Build Tools) with the C++ workload — see Doctor.',
       );
     }
-    const reason = exclusionReason(project, sel, await memberContext(project));
+    // Loads the member's solution, re-reading it if it changed since the last scan (R26-10).
+    const reason = await exclusionFor(project, sel, config);
     if (reason) {
       throw new DevSwitcherError('VS_NOT_IN_CONFIGURATION', reason);
+    }
+    const fallback = fallbackReason(project, peekMemberContext(project));
+    if (fallback && !warnedFallbacks.has(`${project.id}\0${fallback}`)) {
+      warnedFallbacks.add(`${project.id}\0${fallback}`);
+      void vscode.window.showWarningMessage(`DevSwitcher: ${fallback}`);
     }
     if (!isSolution(project) && project.library !== true) {
       const call = evalCall(project, sel, config);

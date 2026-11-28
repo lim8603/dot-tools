@@ -1,12 +1,17 @@
 import { strict as assert } from 'node:assert';
 import {
+  SolutionMember,
   cleanseName,
+  defaultPair,
   findMember,
-  isTargetable,
+  findPair,
   memberAliases,
   memberConfig,
   msbuildTargetName,
+  normalizeMemberPath,
   parseSolution,
+  solutionConfigurationContents,
+  solutionTarget,
 } from '../../adapters/vs/vsSolution';
 
 // Every expectation below was measured against MSBuild 18 (VS 2026) on 2026-11-27 by
@@ -68,9 +73,38 @@ describe('vsSolution — target names (measured metaproj, ADR-026)', () => {
     assert.equal(msbuildTargetName(['Libs', 'Inner'], 'Core'), 'Libs\\Inner\\Core');
     assert.equal(msbuildTargetName(['Ext.Libs (v2)'], 'Core'), 'Ext_Libs _v2_\\Core');
   });
+  const member = (target: string): SolutionMember => ({
+    path: 'x/x.vcxproj',
+    target,
+    dependencies: [],
+    mapping: { kind: 'table', entries: {} },
+  });
   it('a comma survives cleansing but splits /t:, so it is not targetable', () => {
-    assert.equal(isTargetable('Libs\\My_Lib'), true);
-    assert.equal(isTargetable('a,b'), false);
+    assert.equal(solutionTarget(member('Libs\\My_Lib'), 'build'), 'Libs\\My_Lib');
+    assert.equal(solutionTarget(member('Libs\\My_Lib'), 'clean'), 'Libs\\My_Lib:Clean');
+    assert.equal(solutionTarget(member('a,b'), 'build'), undefined);
+    assert.equal(solutionTarget(member('a,b'), 'clean'), undefined);
+  });
+  // R26-01 (measured 2026-11-28, .sln and .slnx alike): Build/Clean/Rebuild/Publish in any
+  // case become `Solution:<name>`; inside a solution folder the unique name differs, so no.
+  it('the four reserved names get Solution: in front, any case, only as the whole name', () => {
+    assert.equal(msbuildTargetName([], 'Clean'), 'Solution:Clean');
+    assert.equal(msbuildTargetName([], 'clean'), 'Solution:clean');
+    assert.equal(msbuildTargetName([], 'BUILD'), 'Solution:BUILD');
+    assert.equal(msbuildTargetName([], 'Rebuild'), 'Solution:Rebuild');
+    assert.equal(msbuildTargetName([], 'Publish'), 'Solution:Publish');
+    assert.equal(msbuildTargetName(['Libs'], 'Build'), 'Libs\\Build');
+    assert.equal(msbuildTargetName([], 'Build.x'), 'Build_x');
+    assert.equal(msbuildTargetName([], 'Clean2'), 'Clean2');
+    assert.equal(solutionTarget(member('Solution:Clean'), 'build'), 'Solution:Clean');
+    assert.equal(solutionTarget(member('Solution:Clean'), 'clean'), 'Solution:Clean:Clean');
+  });
+  it('a name the metaproj already uses for its own target has no build target (clean still works)', () => {
+    for (const name of ['Restore', 'restore', 'ValidateProjects', 'GetSolutionConfigurationContents', '_GenerateRestoreGraph']) {
+      assert.equal(solutionTarget(member(name), 'build'), undefined, name);
+      assert.equal(solutionTarget(member(name), 'clean'), `${name}:Clean`, name);
+    }
+    assert.equal(solutionTarget(member('Libs\\Restore'), 'build'), 'Libs\\Restore');
   });
 });
 
@@ -196,5 +230,124 @@ describe('vsSolution — .slnx', () => {
   it('no alias when several solution names map to the same project name', () => {
     const model = slnx('<Platform Project="ARM64" />');
     assert.deepEqual(memberAliases(model, model.members[0]).platforms, {});
+  });
+});
+
+// Review findings of session #026 (R26-*), each measured on MSBuild 18.12 on 2026-11-28.
+describe('vsSolution — review regressions (session #026)', () => {
+  it('R26-03: a commented-out element and single-quoted attributes read as MSBuild reads them', () => {
+    const model = parseSolution(
+      [
+        '<Solution>',
+        '  <!-- <Folder Name="/Ghost/"> -->',
+        "  <Project Path='app/app.vcxproj'>",
+        "    <Build Solution='Debug|x64' Project='false' />",
+        '  </Project>',
+        '  <!-- <Project Path="old/old.vcxproj" /> -->',
+        '  <Project DisplayName="Lib" Path="lib/lib.vcxproj"/>',
+        '</Solution>',
+      ].join('\r\n'),
+      'slnx',
+    );
+    assert.deepEqual(
+      model.members.map((m) => [m.path, m.target]),
+      [
+        ['app/app.vcxproj', 'app'],
+        ['lib/lib.vcxproj', 'Lib'],
+      ],
+    );
+    assert.equal(memberConfig(model.members[0], 'Debug', 'x64')?.build, false);
+  });
+  it('R26-07: ./ and inner .. resolve the same for classification and lookup; a leading .. stays', () => {
+    const model = parseSolution('<Solution><Project Path="./app/./x/../app.vcxproj" /><Project Path="..\\up\\up.vcxproj" /></Solution>', 'slnx');
+    assert.deepEqual(model.members.map((m) => m.path), ['app/app.vcxproj', '../up/up.vcxproj']);
+    assert.equal(findMember(model, 'app\\app.vcxproj')?.target, 'app');
+    assert.equal(findMember(model, '..\\up\\up.vcxproj')?.target, 'up');
+    assert.equal(normalizeMemberPath('../../a/./b/../c'), '../../a/c');
+  });
+  it('R26-08: .slnx rules and .sln tables match solution configuration names ignoring case', () => {
+    const slnx = parseSolution(
+      '<Solution><Configurations><BuildType Name="Debug" /><Platform Name="x64" /></Configurations>' +
+        '<Project Path="app/app.vcxproj"><BuildType Solution="dEbUg|X64" Project="Retail" /></Project></Solution>',
+      'slnx',
+    );
+    assert.deepEqual(memberConfig(slnx.members[0], 'Debug', 'x64'), { configuration: 'Retail', platform: 'x64', build: true });
+    const sln = parseSolution(SLN, 'sln');
+    assert.equal(memberConfig(findMember(sln, 'app/app.vcxproj')!, 'debug', 'X86')?.platform, 'Win32');
+    assert.equal(findPair(sln, 'debug', 'X86'), 'Debug|x86');
+  });
+  it('R26-05: defaults name a combination the solution has', () => {
+    const only = (pairs: string[]): Parameters<typeof defaultPair>[0] => ({
+      pairs,
+      configurations: [...new Set(pairs.map((p) => p.split('|')[0]))],
+      platforms: [...new Set(pairs.map((p) => p.split('|')[1]))],
+    });
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64'])), { configuration: 'Debug', platform: 'x86' });
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64']), 'Release'), { configuration: 'Release', platform: 'x64' });
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Debug|x64'])), { configuration: 'Debug', platform: 'x64' });
+    assert.deepEqual(defaultPair(only(['Ship|ARM64', 'Ship|x64'])), { configuration: 'Ship', platform: 'x64' });
+    const sln = parseSolution(SLN, 'sln');
+    assert.deepEqual(sln.pairs, ['Debug|x64', 'Debug|x86', 'Release|x64']);
+    const slnx = parseSolution(
+      '<Solution><Configurations><BuildType Name="A" /><BuildType Name="B" /><Platform Name="x86" /></Configurations></Solution>',
+      'slnx',
+    );
+    assert.deepEqual(slnx.pairs, ['A|x86', 'B|x86']);
+  });
+  it('R26-02: CurrentSolutionConfigurationContents in the shape MSBuild generates', () => {
+    // The measured solution: app depends on lib (ProjectDependencies); Release|x64 maps all
+    // three to Retail|x64. Expected = MSBuild 18's own GetSolutionConfigurationContents
+    // output for that file, with the temp path replaced by C:\s.
+    const g = (n: number): string => `{A0000000-0000-0000-0000-00000000000${n}}`;
+    const sln = parseSolution(
+      [
+        `Project("${VC}") = "app", "app\\app.vcxproj", "${g(1)}"`,
+        '\tProjectSection(ProjectDependencies) = postProject',
+        `\t\t${g(3)} = ${g(3)}`,
+        '\tEndProjectSection',
+        'EndProject',
+        `Project("${VC}") = "Clean", "Clean\\Clean.vcxproj", "${g(2)}"`,
+        'EndProject',
+        `Project("${VC}") = "lib", "lib\\lib.vcxproj", "${g(3)}"`,
+        'EndProject',
+        'Global',
+        '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+        '\t\tRelease|x64 = Release|x64',
+        '\tEndGlobalSection',
+        '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
+        ...[1, 2, 3].flatMap((n) => [`\t\t${g(n)}.Release|x64.ActiveCfg = Retail|x64`, `\t\t${g(n)}.Release|x64.Build.0 = Retail|x64`]),
+        '\tEndGlobalSection',
+        'EndGlobal',
+      ].join('\r\n'),
+      'sln',
+    );
+    const abs = (p: string): string => `C:\\s\\${p.replace(/\//g, '\\')}`;
+    assert.equal(
+      solutionConfigurationContents(sln, 'Release', 'x64', abs),
+      [
+        '<SolutionConfiguration>',
+        `  <ProjectConfiguration Project="${g(1)}" AbsolutePath="C:\\s\\app\\app.vcxproj" BuildProjectInSolution="True">Retail|x64<ProjectDependency Project="${g(3)}" /></ProjectConfiguration>`,
+        `  <ProjectConfiguration Project="${g(2)}" AbsolutePath="C:\\s\\Clean\\Clean.vcxproj" BuildProjectInSolution="True">Retail|x64</ProjectConfiguration>`,
+        `  <ProjectConfiguration Project="${g(3)}" AbsolutePath="C:\\s\\lib\\lib.vcxproj" BuildProjectInSolution="True">Retail|x64</ProjectConfiguration>`,
+        '</SolutionConfiguration>',
+      ].join('\r\n'),
+    );
+    assert.equal(sln.members[1].target, 'Solution:Clean');
+    assert.equal(solutionConfigurationContents(sln, 'Debug', 'x64', abs), '<SolutionConfiguration />');
+  });
+  it('R26-02: a .slnx without Ids gets consistent stand-in GUIDs; an unchecked member says False', () => {
+    const slnx = parseSolution(
+      '<Solution><Configurations><BuildType Name="Release" /><Platform Name="x64" /></Configurations>' +
+        '<Project Path="app/app.vcxproj"><BuildDependency Project="./lib/lib.vcxproj" /></Project>' +
+        '<Project Path="./lib/lib.vcxproj" Id="11111111-2222-3333-4444-555555555555"><Build Project="false" /></Project></Solution>',
+      'slnx',
+    );
+    const xml = solutionConfigurationContents(slnx, 'Release', 'x64', (p) => `C:\\s\\${p}`);
+    // lib is unchecked: listed with False, and no dependency entry (it would not build).
+    assert.match(
+      xml,
+      /Project="\{00000000-0000-0000-0000-000000000001\}" AbsolutePath="C:\\s\\app\/app.vcxproj" BuildProjectInSolution="True">Release\|x64<\/ProjectConfiguration>/,
+    );
+    assert.match(xml, /Project="11111111-2222-3333-4444-555555555555" AbsolutePath="C:\\s\\lib\/lib.vcxproj" BuildProjectInSolution="False">Release\|x64</);
   });
 });

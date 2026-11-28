@@ -15,6 +15,10 @@ import {
   parseTargetPathOutput,
   parseVcxprojConfigurations,
   resolveSlnRef,
+  effectiveConfiguration,
+  memberUserProperties,
+  msbuildEscape,
+  solutionContextProperties,
   solutionProperties,
   targetPathArgs,
   userMsbuildProperties,
@@ -122,9 +126,9 @@ describe('filterGeneratedManifests (CMakeCache marker, ADR-021)', () => {
 describe('parseSlnProjects / parseSlnxProjects', () => {
   it('reads every referenced project path from a classic .sln', () => {
     assert.deepEqual(parseSlnProjects(SLN), [
-      'app\\app.vcxproj',
-      'mathlib\\mathlib.vcxproj',
-      'tool\\tool.csproj',
+      'app/app.vcxproj',
+      'mathlib/mathlib.vcxproj',
+      'tool/tool.csproj',
     ]);
   });
   it('reads Path attributes from an XML .slnx (folders included)', () => {
@@ -245,6 +249,30 @@ describe('msbuild argument assembly', () => {
       'SolutionFileName=Acme.Core.slnx',
       'SolutionName=Acme.Core',
     ]);
+    // A ; or , in the path would split /p: — escaped the way MSBuild unescapes.
+    assert.equal(solutionProperties('C:\\a;b,c\\100%\\x.sln')[0], 'SolutionDir=C:\\a%3Bb%2Cc\\100%25\\');
+  });
+  it('R26-02: a member called directly gets all seven properties a solution build hands it', () => {
+    const props = solutionContextProperties('C:\\s\\demo.sln', '<SolutionConfiguration>\r\n  <P a="1;2">Debug|x64</P>\r\n</SolutionConfiguration>');
+    assert.deepEqual(props.slice(0, 2), [
+      'BuildingSolutionFile=true',
+      'CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A  <P a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>',
+    ]);
+    assert.deepEqual(props.slice(2).map((p) => p.split('=')[0]), ['SolutionDir', 'SolutionExt', 'SolutionFileName', 'SolutionName', 'SolutionPath']);
+    assert.equal(msbuildEscape('a%b'), 'a%25b');
+  });
+  it('R26-04: the user\'s Configuration / Platform pick the solution configuration, last one wins', () => {
+    assert.deepEqual(effectiveConfiguration('Debug', 'x86', []), { configuration: 'Debug', platform: 'x86' });
+    assert.deepEqual(effectiveConfiguration('Debug', 'x86', ['Configuration=Release', 'platform = x64']), {
+      configuration: 'Release',
+      platform: 'x64',
+    });
+    assert.deepEqual(effectiveConfiguration('Debug', 'x86', ['A=1;Configuration=Ship', 'Platform="Any CPU"']), {
+      configuration: 'Ship',
+      platform: 'Any CPU',
+    });
+    // …and do not reach the member as such: the solution's mapping decides its own.
+    assert.deepEqual(memberUserProperties(['A=1;Configuration=Ship', 'Platform=x64', 'B="x;y"', 'C=2']), ['A=1', 'B="x;y"', 'C=2']);
   });
   it('properties land as /p: on build and -p: on eval, in order (build + eval agree)', () => {
     const props = ['SolutionDir=C:\\src\\demo\\', 'SolutionName=demo', 'Flavor=3'];

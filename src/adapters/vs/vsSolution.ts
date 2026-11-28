@@ -2,15 +2,21 @@
  * Solution model for the Visual Studio adapter (ADR-026) — pure, `vscode`-free.
  *
  * A member `.vcxproj` is built through its solution (`MSBuild <sln> /t:<target>`), the way
- * Visual Studio builds one project. That needs three answers this module reads from the
+ * Visual Studio builds one project. That needs answers this module reads from the
  * `.sln` / `.slnx` text, each matching what MSBuild itself does (measured on MSBuild 18,
- * 2026-11-27, from the generated `.metaproj`):
- *   1. the member's target name in the solution metaproj (msbuildTargetName),
+ * 2026-11-27/28, from the generated `.metaproj`):
+ *   1. the member's target names in the solution metaproj (solutionTarget),
  *   2. which project configuration/platform a solution configuration builds it with, and
  *      whether that configuration builds it at all (memberConfig),
- *   3. the solution's own configurations and platforms (the member's chip lists).
+ *   3. the solution's own configurations and platforms (the member's chip lists) and the
+ *      combinations that actually exist (configurationPairs),
+ *   4. the `CurrentSolutionConfigurationContents` a solution build hands every project
+ *      (solutionConfigurationContents) — for the one call that cannot go through the
+ *      solution, the TargetPath evaluation.
  *
- * Parsing is regex-based like the rest of the bridge (ADR-009, Node built-ins only).
+ * Parsing is regex-based like the rest of the bridge (ADR-009, Node built-ins only). The
+ * workspace classification (vsBridge.classifyVsManifests) reads its project list from this
+ * same parser, so what is classified as a member is always found again here (R26-07).
  */
 
 export type SolutionKind = 'sln' | 'slnx';
@@ -38,10 +44,16 @@ type MemberMapping =
 
 /** One project referenced by a solution. */
 export interface SolutionMember {
-  /** Solution-relative path as written, normalized to '/' (compare with resolveSlnRef). */
+  /** Solution-relative path, '/'-separated, `.` and inner `..` resolved (leading `..` kept). */
   path: string;
-  /** Target name in the solution metaproj: `Folder\Sub\Name`, cleansed (ADR-026). */
+  /** Unique name in the solution metaproj: `Folder\Sub\Name`, cleansed, `Solution:`-prefixed
+   *  for the four reserved names (ADR-026). The build target; `<target>:Clean` cleans. */
   target: string;
+  /** The project GUID as the solution writes it (`.sln`, `.slnx` `Id`); undefined when the
+   *  `.slnx` gives none (MSBuild then makes one up internally). */
+  guid?: string;
+  /** Solution-level build dependencies, as member paths (normalized like `path`). */
+  dependencies: string[];
   mapping: MemberMapping;
 }
 
@@ -49,6 +61,9 @@ export interface SolutionModel {
   kind: SolutionKind;
   configurations: string[];
   platforms: string[];
+  /** The solution configurations that exist, as `cfg|plat` (a `.sln` lists them; a `.slnx`
+   *  builds every configuration × platform). */
+  pairs: string[];
   members: SolutionMember[];
 }
 
@@ -60,21 +75,61 @@ export interface SolutionModel {
  *  else (space , + # ! [ ] { } ~ &) is kept as is. */
 const CLEANSED = /[%$@;.()']/g;
 
+/** Project names that would shadow the solution's own Build/Clean/Rebuild/Publish target.
+ *  MSBuild prefixes the whole unique name with `Solution:` (any case, measured R26-01:
+ *  a project `clean` builds via `Solution:clean`, cleans via `Solution:clean:Clean`). */
+const DISAMBIGUATED = ['build', 'clean', 'rebuild', 'publish'];
+
+/** The metaproj's own targets (MSBuild 18 + its NuGet restore targets, measured R26-01).
+ *  A project whose unique name equals one of these gets no build target of its own — the
+ *  metaproj's wins, so `/t:Restore` would restore instead of building the project `Restore`.
+ *  Its `:Clean` target is still the project's. Every `_`-prefixed name is treated the same
+ *  way: the restore targets' private names change with the NuGet version. */
+const METAPROJ_TARGETS = new Set(
+  [
+    'CollectCentralPackageVersions',
+    'CollectFrameworkReferences',
+    'CollectNuGetAuditSuppressions',
+    'CollectPackageDownloads',
+    'CollectPackageReferences',
+    'CollectPrunePackageReferences',
+    'EnableIntermediateOutputPathMismatchWarning',
+    'GenerateRestoreGraphFile',
+    'GetSolutionConfigurationContents',
+    'Restore',
+    'ValidateProjects',
+    'ValidateSolutionConfiguration',
+    'ValidateToolsVersions',
+  ].map((name) => name.toLowerCase()),
+);
+
 /** One name segment (project or solution folder) as MSBuild writes it in a target name. */
 export function cleanseName(name: string): string {
   return name.replace(CLEANSED, '_');
 }
 
 /** `Folder\Sub\Project` with every segment cleansed — the metaproj target that builds the
- *  project; `<target>:Clean` cleans it. */
+ *  project; `<target>:Clean` cleans it. The four reserved names get `Solution:` in front. */
 export function msbuildTargetName(folders: readonly string[], name: string): string {
-  return [...folders, name].map(cleanseName).join('\\');
+  const unique = [...folders, name].map(cleanseName).join('\\');
+  return DISAMBIGUATED.includes(unique.toLowerCase()) ? `Solution:${unique}` : unique;
 }
 
-/** Whether a target name can be passed to `/t:`. MSBuild splits `/t:` on `;` and `,` —
- *  `;` is already cleansed, but a `,` in a project name survives and cannot be targeted. */
-export function isTargetable(target: string): boolean {
-  return !target.includes(',');
+/**
+ * The `/t:` value that builds (or cleans) just this member through its solution, or
+ * undefined when MSBuild offers none: a `,` survives cleansing but splits `/t:` (`;` is
+ * already cleansed), and a name equal to one of the metaproj's own targets is shadowed by
+ * it (build only). The caller then calls the project directly in its solution context.
+ */
+export function solutionTarget(member: SolutionMember, action: 'build' | 'clean'): string | undefined {
+  if (member.target.includes(',')) {
+    return undefined;
+  }
+  if (action === 'clean') {
+    return `${member.target}:Clean`;
+  }
+  const lower = member.target.toLowerCase();
+  return METAPROJ_TARGETS.has(lower) || lower.startsWith('_') ? undefined : member.target;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,8 +138,24 @@ export function isTargetable(target: string): boolean {
 
 const SOLUTION_FOLDER_TYPE = '{2150E333-8FDC-42A3-9474-1A3956D46DE8}';
 
-function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/');
+/**
+ * A solution-relative path normalized for comparison: '/' separators, `.` segments and
+ * inner `..` resolved. A leading `..` is kept — a member may live beside the solution's
+ * folder (`../app/app.vcxproj`), which is a different project from `app/app.vcxproj`.
+ */
+export function normalizeMemberPath(path: string): string {
+  const out: string[] = [];
+  for (const part of path.replace(/\\/g, '/').split('/')) {
+    if (part === '' || part === '.') {
+      continue;
+    }
+    if (part === '..' && out.length > 0 && out[out.length - 1] !== '..') {
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return out.join('/');
 }
 
 function pushUnique(list: string[], value: string): void {
@@ -93,9 +164,11 @@ function pushUnique(list: string[], value: string): void {
   }
 }
 
-/** Decode the five predefined XML entities (attribute values in `.slnx`). */
+/** Decode the predefined XML entities and character references (attribute values). */
 function xmlDecode(value: string): string {
   return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -103,9 +176,19 @@ function xmlDecode(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** An attribute value, double- or single-quoted (both are XML, R26-03). */
 function attr(tag: string, name: string): string | undefined {
-  const m = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag);
-  return m ? xmlDecode(m[1]) : undefined;
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+  return m ? xmlDecode(m[1] ?? m[2]) : undefined;
+}
+
+/** Remove what an XML reader skips — comments, CDATA, processing instructions — so a
+ *  commented-out `<Folder>` or `<Project>` is not read as one (R26-03). */
+function stripXmlNoise(content: string): string {
+  return content
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
+    .replace(/<\?[\s\S]*?\?>/g, '');
 }
 
 /** Parse a `.sln` or `.slnx` into the model ADR-026 needs. Oddly-shaped files degrade to
@@ -120,13 +203,38 @@ function parseSln(content: string): SolutionModel {
     name: string;
     path: string;
     guid: string;
+    dependencies: string[]; // GUIDs, upper-cased
   }
+  // Line by line: a `Project(...)` line opens an entry, its ProjectDependencies section
+  // lists `{guid} = {guid}` lines, `EndProject` closes it (a missing one is tolerated).
   const entries: Entry[] = [];
-  const projectRe = /^Project\("(\{[^}]*\})"\)\s*=\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"(\{[^}]*\})"/gm;
-  for (let m = projectRe.exec(content); m; m = projectRe.exec(content)) {
-    entries.push({ type: m[1].toUpperCase(), name: m[2], path: m[3], guid: m[4].toUpperCase() });
+  const projectRe = /^Project\("(\{[^}]*\})"\)\s*=\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"(\{[^}]*\})"/;
+  let open: Entry | undefined;
+  let inDependencies = false;
+  for (const line of content.split(/\r?\n/)) {
+    const project = projectRe.exec(line);
+    if (project) {
+      open = { type: project[1].toUpperCase(), name: project[2], path: project[3], guid: project[4], dependencies: [] };
+      entries.push(open);
+      inDependencies = false;
+      continue;
+    }
+    const trimmed = line.trim();
+    if (/^EndProject$/.test(trimmed)) {
+      open = undefined;
+      inDependencies = false;
+    } else if (/^ProjectSection\(ProjectDependencies\)/.test(trimmed)) {
+      inDependencies = open !== undefined;
+    } else if (/^EndProjectSection$/.test(trimmed)) {
+      inDependencies = false;
+    } else if (inDependencies && open) {
+      const dep = /^(\{[^}]*\})\s*=/.exec(trimmed);
+      if (dep) {
+        open.dependencies.push(dep[1].toUpperCase());
+      }
+    }
   }
-  const byGuid = new Map(entries.map((e) => [e.guid, e]));
+  const byGuid = new Map(entries.map((e) => [e.guid.toUpperCase(), e]));
 
   // NestedProjects: `{child} = {parent}` — the solution-folder chain of each entry.
   const parentOf = new Map<string, string>();
@@ -148,6 +256,7 @@ function parseSln(content: string): SolutionModel {
   };
 
   // ProjectConfigurationPlatforms: `{guid}.<cfg>|<plat>.ActiveCfg = <cfg>|<plat>` (+ Build.0).
+  // Keys are lower-cased: MSBuild matches solution configuration names ignoring case.
   const tables = new Map<string, Record<string, { project: string; build: boolean }>>();
   const cfgSection = /GlobalSection\(ProjectConfigurationPlatforms\)[^\n]*\n([\s\S]*?)EndGlobalSection/.exec(content);
   if (cfgSection) {
@@ -156,35 +265,40 @@ function parseSln(content: string): SolutionModel {
       const guid = m[1].toUpperCase();
       const table = tables.get(guid) ?? {};
       tables.set(guid, table);
-      const entry = table[m[2]] ?? { project: '', build: false };
+      const key = m[2].toLowerCase();
+      const entry = table[key] ?? { project: '', build: false };
       if (m[3] === 'ActiveCfg') {
         entry.project = m[4];
       } else {
         entry.build = true;
       }
-      table[m[2]] = entry;
+      table[key] = entry;
     }
   }
 
   const configurations: string[] = [];
   const platforms: string[] = [];
+  const pairs: string[] = [];
   const solutionSection = /GlobalSection\(SolutionConfigurationPlatforms\)[^\n]*\n([\s\S]*?)EndGlobalSection/.exec(content);
   if (solutionSection) {
     const re = /^\s*([^=|\n]+)\|([^=\n]+?)\s*=/gm;
     for (let m = re.exec(solutionSection[1]); m; m = re.exec(solutionSection[1])) {
       pushUnique(configurations, m[1].trim());
       pushUnique(platforms, m[2].trim());
+      pushUnique(pairs, `${m[1].trim()}|${m[2].trim()}`);
     }
   }
 
-  const members: SolutionMember[] = entries
-    .filter((e) => e.type !== SOLUTION_FOLDER_TYPE)
-    .map((e) => ({
-      path: normalizePath(e.path),
-      target: msbuildTargetName(foldersOf(e.guid), e.name),
-      mapping: { kind: 'table', entries: tables.get(e.guid) ?? {} },
-    }));
-  return { kind: 'sln', configurations, platforms, members };
+  const projects = entries.filter((e) => e.type !== SOLUTION_FOLDER_TYPE);
+  const pathOfGuid = new Map(projects.map((e) => [e.guid.toUpperCase(), normalizeMemberPath(e.path)]));
+  const members: SolutionMember[] = projects.map((e) => ({
+    path: normalizeMemberPath(e.path),
+    target: msbuildTargetName(foldersOf(e.guid.toUpperCase()), e.name),
+    guid: e.guid,
+    dependencies: e.dependencies.map((g) => pathOfGuid.get(g)).filter((p): p is string => p !== undefined),
+    mapping: { kind: 'table', entries: tables.get(e.guid.toUpperCase()) ?? {} },
+  }));
+  return { kind: 'sln', configurations, platforms, pairs, members };
 }
 
 function parseRule(tag: string): SlnxRule | undefined {
@@ -198,7 +312,8 @@ function parseRule(tag: string): SlnxRule | undefined {
   return { configuration, platform, value };
 }
 
-function parseSlnx(content: string): SolutionModel {
+function parseSlnx(raw: string): SolutionModel {
+  const content = stripXmlNoise(raw);
   const configurations: string[] = [];
   const platforms: string[] = [];
   const members: SolutionMember[] = [];
@@ -207,7 +322,8 @@ function parseSlnx(content: string): SolutionModel {
   let inConfigurations = false;
   let current: { member: SolutionMember; rules: Extract<MemberMapping, { kind: 'rules' }> } | undefined;
 
-  const tagRe = /<(\/?)(Configurations|Folder|Project|BuildType|Platform|Build)\b([^>]*?)(\/?)>/gi;
+  // `(?=[\s/>])` ends the element name, so `<ProjectFoo>` is not a `<Project>`.
+  const tagRe = /<(\/?)(Configurations|Folder|Project|BuildType|Platform|Build|BuildDependency)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
   for (let m = tagRe.exec(content); m; m = tagRe.exec(content)) {
     const closing = m[1] === '/';
     const name = m[2].toLowerCase();
@@ -240,21 +356,31 @@ function parseSlnx(content: string): SolutionModel {
         continue;
       }
       // The project name is the file stem unless a DisplayName is given (measured).
-      const stem = (normalizePath(path).split('/').pop() ?? path).replace(/\.[^.]*$/, '');
+      const normalized = normalizeMemberPath(path);
+      const stem = (normalized.split('/').pop() ?? normalized).replace(/\.[^.]*$/, '');
       const rules: Extract<MemberMapping, { kind: 'rules' }> = { kind: 'rules', buildType: [], platform: [], build: [] };
       const member: SolutionMember = {
-        path: normalizePath(path),
+        path: normalized,
         target: msbuildTargetName(folders, attr(tag, 'DisplayName') ?? stem),
+        guid: attr(tag, 'Id'),
+        dependencies: [],
         mapping: rules,
       };
       members.push(member);
       current = selfClosing ? undefined : { member, rules };
       continue;
     }
-    // BuildType / Platform / Build
     if (closing) {
       continue;
     }
+    if (name === 'builddependency') {
+      const dependency = attr(tag, 'Project');
+      if (current && dependency !== undefined) {
+        current.member.dependencies.push(normalizeMemberPath(dependency));
+      }
+      continue;
+    }
+    // BuildType / Platform / Build
     if (inConfigurations) {
       const declared = attr(tag, 'Name');
       if (declared !== undefined && name === 'buildtype') {
@@ -274,11 +400,14 @@ function parseSlnx(content: string): SolutionModel {
   }
 
   // Undeclared lists take MSBuild's defaults (measured: a bare .slnx has Debug|Any CPU and
-  // Release|Any CPU).
+  // Release|Any CPU). Every configuration × platform is a solution configuration.
+  const cfgs = configurations.length > 0 ? configurations : ['Debug', 'Release'];
+  const plats = platforms.length > 0 ? platforms : ['Any CPU'];
   return {
     kind: 'slnx',
-    configurations: configurations.length > 0 ? configurations : ['Debug', 'Release'],
-    platforms: platforms.length > 0 ? platforms : ['Any CPU'],
+    configurations: cfgs,
+    platforms: plats,
+    pairs: cfgs.flatMap((c) => plats.map((p) => `${c}|${p}`)),
     members,
   };
 }
@@ -288,16 +417,46 @@ function parseSlnx(content: string): SolutionModel {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The member whose solution-relative path matches `projectPath` (also solution-relative;
- *  case-insensitive, as Windows paths are). */
+ *  `.`/`..` resolved and case-insensitive, as Windows paths are — R26-07). */
 export function findMember(model: SolutionModel, projectPath: string): SolutionMember | undefined {
-  const wanted = normalizePath(projectPath).toLowerCase();
+  const wanted = normalizeMemberPath(projectPath).toLowerCase();
   return model.members.find((m) => m.path.toLowerCase() === wanted);
+}
+
+/** The solution configuration `cfg|plat` as the solution spells it, matched ignoring case
+ *  (MSBuild does); undefined when the solution has no such combination (R26-05). */
+export function findPair(model: SolutionModel, configuration: string, platform: string): string | undefined {
+  const wanted = `${configuration}|${platform}`.toLowerCase();
+  return model.pairs.find((pair) => pair.toLowerCase() === wanted);
+}
+
+/**
+ * The default chip values for a solution (root or member): Debug and x64 when that
+ * combination exists, otherwise an existing one — never two defaults that are each
+ * listed but do not exist together (R26-05: `Debug|x86` + `Release|x64` must not seed
+ * `Debug|x64`). `configuration` is the already-chosen configuration, when there is one.
+ */
+export function defaultPair(
+  model: Pick<SolutionModel, 'configurations' | 'platforms' | 'pairs'>,
+  configuration?: string,
+): { configuration?: string; platform?: string } {
+  const split = (pair: string): [string, string] => {
+    const idx = pair.indexOf('|');
+    return [pair.slice(0, idx), pair.slice(idx + 1)];
+  };
+  const pairs = model.pairs.map(split);
+  const cfg =
+    configuration ??
+    (pairs.some(([c]) => c === 'Debug') ? 'Debug' : (pairs[0]?.[0] ?? model.configurations[0]));
+  const withCfg = pairs.filter(([c]) => cfg !== undefined && c.toLowerCase() === cfg.toLowerCase()).map(([, p]) => p);
+  const platform = withCfg.includes('x64') ? 'x64' : (withCfg[0] ?? (model.platforms.includes('x64') ? 'x64' : model.platforms[0]));
+  return { configuration: cfg, platform };
 }
 
 /** `.vcxproj` defaults when a `.slnx` declares no rule (measured: x86 → Win32,
  *  Any CPU → x64, anything else keeps its name; the build type keeps its name). */
 function defaultVcxprojPlatform(solutionPlatform: string): string {
-  if (solutionPlatform === 'x86') {
+  if (solutionPlatform.toLowerCase() === 'x86') {
     return 'Win32';
   }
   if (solutionPlatform.toLowerCase() === 'any cpu') {
@@ -309,14 +468,16 @@ function defaultVcxprojPlatform(solutionPlatform: string): string {
 /**
  * The best `.slnx` rule for a solution configuration. Measured: order in the file does not
  * matter — the more specific rule wins, and on a tie a rule naming the configuration beats
- * one naming only the platform (`Debug|*` over `*|x86`).
+ * one naming only the platform (`Debug|*` over `*|x86`). Names compare ignoring case
+ * (R26-08: `dEbUg|x64` applies to `Debug|x64`, measured).
  */
 function matchRule(rules: readonly SlnxRule[], configuration: string, platform: string): SlnxRule | undefined {
+  const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
   let best: SlnxRule | undefined;
   let bestScore = -1;
   for (const rule of rules) {
-    const cfgOk = rule.configuration === '*' || rule.configuration === configuration;
-    const platOk = rule.platform === '*' || rule.platform === platform;
+    const cfgOk = rule.configuration === '*' || same(rule.configuration, configuration);
+    const platOk = rule.platform === '*' || same(rule.platform, platform);
     if (!cfgOk || !platOk) {
       continue;
     }
@@ -339,7 +500,7 @@ export function memberConfig(
   platform: string,
 ): ProjectConfigChoice | undefined {
   if (member.mapping.kind === 'table') {
-    const entry = member.mapping.entries[`${configuration}|${platform}`];
+    const entry = member.mapping.entries[`${configuration}|${platform}`.toLowerCase()];
     if (!entry || !entry.project) {
       return undefined;
     }
@@ -354,6 +515,57 @@ export function memberConfig(
     platform: matchRule(platformRules, configuration, platform)?.value ?? defaultVcxprojPlatform(platform),
     build: (matchRule(build, configuration, platform)?.value ?? 'true').toLowerCase() !== 'false',
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CurrentSolutionConfigurationContents (R26-02)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function xmlEscape(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * The `CurrentSolutionConfigurationContents` a solution build passes every project for one
+ * solution configuration, in MSBuild's own shape (SolutionProjectGenerator, measured on
+ * MSBuild 18): one `<ProjectConfiguration>` per project the configuration includes, with
+ * its GUID, absolute path, whether it builds, the project configuration, and the
+ * dependencies that build too. Projects read it to map their ProjectReferences
+ * (AssignProjectConfiguration), and some condition properties on it.
+ *
+ * Not byte-identical for a `.slnx` without `Id`s: MSBuild makes up GUIDs there. Stand-ins
+ * from the member index keep the document self-consistent; a reader matching a reference
+ * finds it by AbsolutePath either way, since the made-up GUIDs match nothing in the
+ * projects either.
+ */
+export function solutionConfigurationContents(
+  model: SolutionModel,
+  configuration: string,
+  platform: string,
+  absolutePath: (memberPath: string) => string,
+): string {
+  const guidOf = new Map<string, string>();
+  model.members.forEach((member, index) => {
+    guidOf.set(member.path.toLowerCase(), member.guid ?? `{00000000-0000-0000-0000-${(index + 1).toString(16).toUpperCase().padStart(12, '0')}}`);
+  });
+  const choices = new Map(model.members.map((m) => [m.path.toLowerCase(), memberConfig(m, configuration, platform)]));
+  const lines: string[] = [];
+  for (const member of model.members) {
+    const choice = choices.get(member.path.toLowerCase());
+    if (!choice) {
+      continue;
+    }
+    const deps = member.dependencies
+      .filter((dep) => choices.get(dep.toLowerCase())?.build === true)
+      .map((dep) => `<ProjectDependency Project="${xmlEscape(guidOf.get(dep.toLowerCase()) ?? '')}" />`)
+      .join('');
+    lines.push(
+      `  <ProjectConfiguration Project="${xmlEscape(guidOf.get(member.path.toLowerCase())!)}" ` +
+        `AbsolutePath="${xmlEscape(absolutePath(member.path))}" BuildProjectInSolution="${choice.build ? 'True' : 'False'}">` +
+        `${xmlEscape(`${choice.configuration}|${choice.platform}`)}${deps}</ProjectConfiguration>`,
+    );
+  }
+  return lines.length === 0 ? '<SolutionConfiguration />' : ['<SolutionConfiguration>', ...lines, '</SolutionConfiguration>'].join('\r\n');
 }
 
 /**
