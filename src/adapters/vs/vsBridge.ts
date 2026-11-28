@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DevSwitcherError } from '../../core/errors';
@@ -191,25 +191,39 @@ export function classifyVsManifests(entries: VsManifestEntry[], options: { ignor
   // On Windows a solution's `APP.VCXPROJ` is the detected `app.vcxproj` — MSBuild builds it
   // (measured R28-06); matching case-sensitively left the member standalone, outside its
   // solution's context. The member keeps the detected file's own spelling.
-  const key = (rel: string): string => (options.ignoreCase ? rel.toLowerCase() : rel);
-  const vcxByKey = new Map<string, VsManifestEntry>();
+  // A reference resolves to the file of exactly that spelling first; only when none exists
+  // does case stop mattering, and only when one file alone matches ignoring case. A
+  // case-sensitive directory on Windows can hold `App.vcxproj` and `app.vcxproj` side by
+  // side — two projects, which must not be merged into one (R30-08).
+  const vcxByRel = new Map<string, VsManifestEntry>();
+  const vcxByLower = new Map<string, VsManifestEntry[]>();
   for (const entry of entries) {
     if (entry.kind === 'vcxproj') {
-      vcxByKey.set(key(entry.rel), entry);
+      vcxByRel.set(entry.rel, entry);
+      const same = vcxByLower.get(entry.rel.toLowerCase()) ?? [];
+      same.push(entry);
+      vcxByLower.set(entry.rel.toLowerCase(), same);
     }
   }
+  const lookup = (rel: string): string | undefined => {
+    if (vcxByRel.has(rel)) {
+      return rel;
+    }
+    const same = options.ignoreCase ? vcxByLower.get(rel.toLowerCase()) : undefined;
+    return same?.length === 1 ? same[0].rel : undefined;
+  };
   const solutions = entries
     .filter((e) => e.kind === 'sln' || e.kind === 'slnx')
     .sort((a, b) => a.rel.localeCompare(b.rel));
 
   const roles: VsManifestRole[] = [];
-  const parentOf = new Map<string, string>(); // vcxproj key → owning solution rel
+  const parentOf = new Map<string, string>(); // vcxproj rel → owning solution rel
   for (const sln of solutions) {
     const refs = sln.kind === 'sln' ? parseSlnProjects(sln.content) : parseSlnxProjects(sln.content);
     const members = refs
       .filter((ref) => /\.vcxproj$/i.test(ref))
-      .map((ref) => key(resolveSlnRef(sln.rel, ref)))
-      .filter((k) => vcxByKey.has(k) && !parentOf.has(k));
+      .map((ref) => lookup(resolveSlnRef(sln.rel, ref)))
+      .filter((rel): rel is string => rel !== undefined && !parentOf.has(rel));
     if (members.length === 0) {
       continue; // no detected C++ members — not a switcher entry (C#-only solutions etc.)
     }
@@ -218,10 +232,10 @@ export function classifyVsManifests(entries: VsManifestEntry[], options: { ignor
       parentOf.set(member, sln.rel);
     }
   }
-  for (const [k, entry] of vcxByKey) {
-    const parentRel = parentOf.get(k);
+  for (const [rel, entry] of vcxByRel) {
+    const parentRel = parentOf.get(rel);
     roles.push({
-      rel: entry.rel,
+      rel,
       kind: 'vcxproj',
       role: parentRel === undefined ? 'root' : 'sub',
       parentRel,
@@ -272,7 +286,7 @@ export function solutionProperties(solutionPath: string): string[] {
 
 /**
  * Write `properties` (`Name=Value`, already MSBuild-escaped) to an MSBuild response file
- * and return its `@path` argument — for values too long for a command line (R28-01: a
+ * and return its path (passed as `@path`) — for values too long for a command line (R28-01: a
  * 200-project solution's configuration XML is ~56,000 characters; Windows refuses a command
  * line over 32,767 with ENAMETOOLONG). MSBuild reads the file's switches in place, so
  * argument order (and "last /p: wins") is unchanged; whitespace is escaped too, since a
@@ -280,14 +294,47 @@ export function solutionProperties(solutionPath: string): string[] {
  * `%20`/`%3B`/`%22`-escaped value arrives intact). The file is named by its content, so
  * the same context reuses it and the TargetPath cache key stays stable.
  */
-export function responseFileArg(properties: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string {
-  const text = properties.map((p) => `-p:${p.replace(/[ \t]/g, (c) => (c === ' ' ? '%20' : '%09'))}`).join('\r\n') + '\r\n';
+export function responseFile(properties: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string {
+  // UTF-8 *with* BOM: without one, MSBuild on a Korean-locale Windows reads the file in the
+  // ANSI code page and mangles a Hangul path inside the XML (R30-02, measured); with it,
+  // the text arrives as written.
+  const text = '﻿' + properties.map((p) => `-p:${p.replace(/[ \t]/g, (c) => (c === ' ' ? '%20' : '%09'))}`).join('\r\n') + '\r\n';
   const file = join(dir, `ctx-${createHash('sha1').update(text).digest('hex')}.rsp`);
-  if (!existsSync(file)) {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(file, text, 'utf8');
+  if (readIfExists(file) === text) {
+    return file; // complete and correct — reuse
   }
-  return `@${file}`;
+  // Never expose a half-written file under the final name (R30-04: another window writing
+  // the same context, or an empty leftover, made MSBuild fail with MSB1023 or read nothing):
+  // write a private temp file, then rename it into place. A rename that loses a race to an
+  // identical file is fine; anything else surfaces to the caller.
+  mkdirSync(dir, { recursive: true });
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(temp, text, 'utf8');
+  try {
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    if (readIfExists(file) !== text) {
+      throw error;
+    }
+  }
+  return file;
+}
+
+function readIfExists(file: string): string | undefined {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a member called directly gets from its solution: `/p:` properties plus the response
+ *  files carrying the ones too long for a command line. Kept apart so a user's property can
+ *  never become a response file (R30-01). */
+export interface SolutionContext {
+  properties: string[];
+  responseFiles: string[];
 }
 
 /**
@@ -302,12 +349,11 @@ export function solutionContextProperties(
   solutionPath: string,
   configurationContents: string,
   responseDir?: string,
-): string[] {
-  return [
-    'BuildingSolutionFile=true',
-    responseFileArg([`CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`], responseDir),
-    ...solutionProperties(solutionPath),
-  ];
+): SolutionContext {
+  return {
+    properties: ['BuildingSolutionFile=true', ...solutionProperties(solutionPath)],
+    responseFiles: [responseFile([`CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`], responseDir)],
+  };
 }
 
 function propertyName(property: string): string {
@@ -338,7 +384,7 @@ export function effectiveConfiguration(
   for (const property of userProperties) {
     const idx = property.indexOf('=');
     if (idx === -1) {
-      continue; // not a property — MSBuild rejects it itself (MSB1006)
+      continue; // cannot happen: userMsbuildProperties only returns valid properties
     }
     const name = propertyName(property);
     const value = msbuildUnescape(property.slice(idx + 1));
@@ -371,43 +417,64 @@ export function memberUserProperties(userProperties: readonly string[]): string[
  * what MSBuild receives is always one property with exactly the typed value, and the
  * configuration model (effectiveConfiguration) reads the same value (R28-02).
  *
- * Blank lines are dropped, a pasted `/p:` · `-p:` · `/property:` prefix is stripped so it
- * is not doubled, and a line with no `=` is passed unchanged for MSBuild to reject.
+ * Each line is trimmed (a value needing outer spaces writes `%20`), blank lines are
+ * dropped, and a pasted `/p:` · `-p:` · `/property:` prefix is stripped so it is not
+ * doubled. A line that is not `Name=Value` with a valid MSBuild property name is never
+ * passed on: invalidMsbuildProperties names it, and the adapter stops every action on it
+ * alike (R30-09). That also keeps a line from becoming anything but a property — an
+ * `@file` line would otherwise be a response file of arbitrary switches (R30-01).
  */
 export function userMsbuildProperties(value: unknown): string[] {
+  return userPropertyLines(value)
+    .filter((line) => validProperty(line))
+    .map((line) => {
+      const idx = line.indexOf('=');
+      const escaped = line.slice(idx + 1).replace(/[;,"]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+      return `${line.slice(0, idx).trim()}=${escaped}`;
+    });
+}
+
+/** The settings-page lines that are not a valid `Name=Value` property (R30-01 / R30-09). */
+export function invalidMsbuildProperties(value: unknown): string[] {
+  return userPropertyLines(value).filter((line) => !validProperty(line));
+}
+
+function userPropertyLines(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
   }
   return value
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim().replace(/^[/-](p|property):/i, '').trim())
-    .filter((item) => item.length > 0)
-    .map((item) => {
-      const idx = item.indexOf('=');
-      if (idx <= 0) {
-        return item;
-      }
-      const escaped = item.slice(idx + 1).replace(/[;,"]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-      return `${item.slice(0, idx).trim()}=${escaped}`;
-    });
+    .filter((item) => item.length > 0);
 }
 
-/** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… [/p:Name=Value…] [/t:…] /m /nologo`.
- *  `properties` are `Name=Value` pairs, the user's own last (a later /p: of the same name wins
- *  in MSBuild, so the user can override). `target` picks a solution member (`Libs\My_Lib`,
- *  ADR-026) or an action (`Clean`, `Libs\My_Lib:Clean`). */
+/** MSBuild's property-name rule (an XML element name: a letter or `_`, then letters,
+ *  digits, `_`, `-`, `.`), followed by `=`. */
+function validProperty(line: string): boolean {
+  const idx = line.indexOf('=');
+  return idx > 0 && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(line.slice(0, idx).trim());
+}
+
+/** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… [@rsp…] [/p:Name=Value…] [/t:…] /m /nologo`.
+ *  `properties` are `Name=Value` pairs, every one passed as `/p:`, the user's own last (a
+ *  later /p: of the same name wins in MSBuild, so the user can override). `responseFiles`
+ *  are DevSwitcher's own (solutionContextProperties), never user input. `target` picks a
+ *  solution member (`Libs\My_Lib`, ADR-026) or an action (`Clean`, `Libs\My_Lib:Clean`). */
 export function msbuildBuildArgs(
   manifestPath: string,
   configuration: string,
   platform: string,
   properties: readonly string[] = [],
   target?: string,
+  responseFiles: readonly string[] = [],
 ): string[] {
   return [
     manifestPath,
     `/p:Configuration=${configuration}`,
     `/p:Platform=${platform}`,
-    ...properties.map((p) => (p.startsWith('@') ? p : `/p:${p}`)),
+    ...responseFiles.map((file) => `@${file}`),
+    ...properties.map((p) => `/p:${p}`),
     ...(target ? [`/t:${target}`] : []),
     '/m',
     '/nologo',
@@ -416,19 +483,22 @@ export function msbuildBuildArgs(
 
 /** Evaluation-only args for the built binary's absolute path (MSBuild 17.8+):
  *  `MSBuild <vcxproj> -getProperty:TargetPath -p:…` — no build is run. The same
- *  `properties` as the build args so the evaluated path matches the build output. */
+ *  `properties` and `responseFiles` as the build args so the evaluated path matches the
+ *  build output. */
 export function targetPathArgs(
   vcxprojPath: string,
   configuration: string,
   platform: string,
   properties: readonly string[] = [],
+  responseFiles: readonly string[] = [],
 ): string[] {
   return [
     vcxprojPath,
     '-getProperty:TargetPath',
     `-p:Configuration=${configuration}`,
     `-p:Platform=${platform}`,
-    ...properties.map((p) => (p.startsWith('@') ? p : `-p:${p}`)),
+    ...responseFiles.map((file) => `@${file}`),
+    ...properties.map((p) => `-p:${p}`),
   ];
 }
 
@@ -483,6 +553,22 @@ export const defaultExec: VsExec = (command, args, options) =>
     );
   });
 
+/** Synchronous VsExec (the run-task fallback, R30-03): `spawnSync`, no shell (NFR-002). */
+export type VsExecSync = (command: string, args: string[], options: { cwd?: string }) => ExecResult;
+
+export const defaultExecSync: VsExecSync = (command, args, options) => {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    encoding: 'utf8',
+    maxBuffer: MAX_OUTPUT_BYTES,
+    windowsHide: true,
+  });
+  if (result.error) {
+    throw new DevSwitcherError('VS_EXEC_FAILED', `Failed to run "${command}".`, result.error);
+  }
+  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 };
+};
+
 /** vswhere's fixed install location (documented stable path, VS 15.2+). */
 export function defaultVswherePath(): string {
   const programFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
@@ -504,12 +590,14 @@ export interface VsToolchainStatus {
  */
 export class VsBridge {
   private readonly exec: VsExec;
+  private readonly execSync: VsExecSync;
   private readonly vswherePath: string;
   private msbuild: VsToolchainStatus | undefined; // undefined = unprobed
   private readonly targetPathCache = new Map<string, string | undefined>();
 
-  constructor(exec: VsExec = defaultExec, vswherePath: string = defaultVswherePath()) {
+  constructor(exec: VsExec = defaultExec, vswherePath: string = defaultVswherePath(), execSync: VsExecSync = defaultExecSync) {
     this.exec = exec;
+    this.execSync = execSync;
     this.vswherePath = vswherePath;
   }
 
@@ -529,29 +617,71 @@ export class VsBridge {
 
   /**
    * Evaluate a project's built-binary path (`-getProperty:TargetPath`, evaluation only —
-   * no build). Cached per (project × configuration × platform); prepareInvocation warms
-   * this so the synchronous run-task assembly can peek. undefined when the property is
-   * empty (library projects). Requires MSBuild 17.8+ — older MSBuild fails the eval and
-   * surfaces a guidance error (the build itself still works there).
+   * no build). Cached per (project × configuration × platform × properties × response
+   * files); prepareInvocation warms this so the synchronous run-task assembly can peek.
+   * undefined when the property is empty (library projects). Requires MSBuild 17.8+ — older
+   * MSBuild fails the eval and surfaces a guidance error (the build itself still works there).
    */
   async evalTargetPath(
     vcxprojPath: string,
     configuration: string,
     platform: string,
     properties: readonly string[] = [],
+    responseFiles: readonly string[] = [],
   ): Promise<string | undefined> {
-    const key = this.targetKey(vcxprojPath, configuration, platform, properties);
+    const key = this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles);
     if (this.targetPathCache.has(key)) {
       return this.targetPathCache.get(key);
     }
     const status = await this.checkToolchain();
+    const result = await this.exec(this.msbuildFor(status), targetPathArgs(vcxprojPath, configuration, platform, properties, responseFiles), {});
+    return this.storeTargetPath(key, vcxprojPath, result);
+  }
+
+  /**
+   * evalTargetPath, synchronously — for the synchronous run-task assembly when the context
+   * changed after prepareInvocation warmed the cache (R30-03: a pre-build event saved the
+   * solution with a new mapping; the build used it, the path lookup must too). Blocks while
+   * MSBuild evaluates, so it is only the cache-miss fallback; MSBuild must already be located.
+   */
+  evalTargetPathSync(
+    vcxprojPath: string,
+    configuration: string,
+    platform: string,
+    properties: readonly string[] = [],
+    responseFiles: readonly string[] = [],
+  ): string | undefined {
+    const key = this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles);
+    if (this.targetPathCache.has(key)) {
+      return this.targetPathCache.get(key);
+    }
+    const msbuild = this.msbuildFor(this.msbuild ?? { ok: false });
+    const result = this.execSync(msbuild, targetPathArgs(vcxprojPath, configuration, platform, properties, responseFiles), {});
+    return this.storeTargetPath(key, vcxprojPath, result);
+  }
+
+  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareInvocation warmed it). */
+  peekTargetPath(
+    vcxprojPath: string,
+    configuration: string,
+    platform: string,
+    properties: readonly string[] = [],
+    responseFiles: readonly string[] = [],
+  ): string | undefined {
+    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles));
+  }
+
+  private msbuildFor(status: VsToolchainStatus): string {
     if (!status.ok || !status.msbuild) {
       throw new DevSwitcherError(
         'MSBUILD_NOT_FOUND',
         'MSBuild was not found. Install Visual Studio (or Build Tools) with the C++ workload — see Doctor.',
       );
     }
-    const result = await this.exec(status.msbuild, targetPathArgs(vcxprojPath, configuration, platform, properties), {});
+    return status.msbuild;
+  }
+
+  private storeTargetPath(key: string, vcxprojPath: string, result: ExecResult): string | undefined {
     if (result.exitCode !== 0) {
       throw new DevSwitcherError(
         'VS_EVAL_FAILED',
@@ -565,24 +695,21 @@ export class VsBridge {
     return path;
   }
 
-  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareInvocation warmed it). */
-  peekTargetPath(
-    vcxprojPath: string,
-    configuration: string,
-    platform: string,
-    properties: readonly string[] = [],
-  ): string | undefined {
-    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, properties));
-  }
-
   /** Drop all cached probes/evaluations (F17 invalidation / explicit Rescan). */
   invalidateCache(): void {
     this.msbuild = undefined;
     this.targetPathCache.clear();
   }
 
-  private targetKey(vcxprojPath: string, configuration: string, platform: string, properties: readonly string[]): string {
-    return [vcxprojPath, configuration, platform, ...properties].join('\0');
+  private targetKey(
+    vcxprojPath: string,
+    configuration: string,
+    platform: string,
+    properties: readonly string[],
+    responseFiles: readonly string[],
+  ): string {
+    // A response file is named by its content, so its path stands for what it carries.
+    return [vcxprojPath, configuration, platform, ...properties, '@', ...responseFiles].join('\0');
   }
 
   /** vswhere (Build Tools included via -products *) → PATH `msbuild` fallback → absent. */

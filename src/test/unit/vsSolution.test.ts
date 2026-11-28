@@ -262,6 +262,13 @@ describe('vsSolution — review regressions (session #026)', () => {
     );
     assert.equal(memberConfig(model.members[0], 'Debug', 'x64')?.build, false);
   });
+  it('R30-07: entities and character references decode once, as an XML reader does', () => {
+    const model = parseSolution(
+      '<Solution><Project Path="foo&#38;amp;.vcxproj" /><Project Path="a&amp;lt;b&#x41;&#66;&quot;.vcxproj" /></Solution>',
+      'slnx',
+    );
+    assert.deepEqual(model.members.map((m) => m.path), ['foo&amp;.vcxproj', 'a&lt;bAB".vcxproj']);
+  });
   it('R28-04: an attribute name inside another attribute\'s value is not an attribute', () => {
     const model = parseSolution(
       [

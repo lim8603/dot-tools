@@ -22,6 +22,7 @@ import {
   describeVcxprojType,
   effectiveConfiguration,
   filterGeneratedManifests,
+  invalidMsbuildProperties,
   manifestStem,
   memberUserProperties,
   msbuildBuildArgs,
@@ -118,8 +119,10 @@ async function vcxprojMeta(path: string): Promise<VcxprojMeta> {
  *  local file, so the stamp comes from where the build will read it. */
 function fileStamp(uri: vscode.Uri): string | undefined {
   try {
+    // ctime too, at full precision: a save that keeps the size and has its mtime set back
+    // (a tool restoring timestamps) still changes the change time (R30-06).
     const stat = statSync(uri.fsPath);
-    return `${Math.trunc(stat.mtimeMs)}:${stat.size}`;
+    return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
   } catch {
     return undefined;
   }
@@ -234,6 +237,8 @@ interface MsbuildCall {
   configuration: string;
   platform: string;
   properties: string[];
+  /** DevSwitcher's own response files (the solution configuration XML) — never user input. */
+  responseFiles?: string[];
   /** Solution metaproj target that builds just this member (`Libs\My_Lib`). */
   target?: string;
 }
@@ -266,12 +271,13 @@ function directMemberCall(project: ProjectInfo, sel: Selection, config: Invocati
           resolve(dirname(solutionPath), path),
         ),
       )
-    : solutionProperties(solutionPath);
+    : { properties: solutionProperties(solutionPath), responseFiles: [] };
   return {
     manifest: project.manifestPath,
     configuration: choice?.configuration ?? effective.configuration,
     platform: choice?.platform ?? effective.platform,
-    properties: [...context, ...memberUserProperties(userProperties(config))],
+    properties: [...context.properties, ...memberUserProperties(userProperties(config))],
+    responseFiles: context.responseFiles,
   };
 }
 
@@ -386,7 +392,22 @@ async function exclusionFor(project: ProjectInfo, sel: Selection, config: Invoca
 }
 
 function argsOf(call: MsbuildCall, target?: string): string[] {
-  return msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target);
+  return msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target, call.responseFiles);
+}
+
+/**
+ * Stop on a settings-page MSBuild property line that is not `Name=Value` with a valid name
+ * — the same for Build, Run, Debug and Clean (R30-09), and before any MSBuild runs, so an
+ * imported line cannot act as anything but a property (R30-01).
+ */
+function assertValidUserProperties(config: InvocationConfig): void {
+  const invalid = invalidMsbuildProperties(config.compiler?.[MSBUILD_PROPERTIES]);
+  if (invalid.length > 0) {
+    throw new DevSwitcherError(
+      'VS_INVALID_PROPERTY',
+      `MSBuild properties must be Name=Value, one per line — fix ${invalid.map((line) => `'${line}'`).join(', ')} on the settings page.`,
+    );
+  }
 }
 
 /** The chip lists a project offers: a solution's own for a root and for its members (VS's
@@ -466,7 +487,9 @@ export const vsAdapter: LanguageAdapter = {
       description:
         'Free-form escape hatch: extra MSBuild properties, one Name=Value per line. The value ' +
         'is taken as written, ; and , included (DefineConstants=A;B is one property); %XX is ' +
-        "MSBuild's escape. Passed to build, clean and the run/debug path lookup, last — so an " +
+        "MSBuild's escape; each line is trimmed (write %20 for an outer space), and a line " +
+        'that is not Name=Value stops build, run and clean. Passed to build, clean and the ' +
+        'run/debug path lookup, last — so an ' +
         'entry here overrides what DevSwitcher sets. In a solution, Configuration= and ' +
         'Platform= pick the solution configuration. MSBuild also reads environment variables ' +
         'as properties — set those here too.',
@@ -635,6 +658,7 @@ export const vsAdapter: LanguageAdapter = {
 
   /** `MSBuild … /t:Clean` for the chosen scope with the build's own properties (B-4). */
   async createCleanTask(project, sel, config, scopeId) {
+    assertValidUserProperties(config); // the same stop as Build/Run/Debug (R30-09)
     let args: string[];
     if (scopeId === 'all') {
       // The whole solution: a member's chips already name the solution configuration.
@@ -688,7 +712,17 @@ export const vsAdapter: LanguageAdapter = {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
     const call = evalCall(project, sel, config);
-    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties);
+    // The warm value from prepareInvocation, or — when a pre-build event changed the context
+    // since (R30-03) — the same evaluation now, synchronously, so Run follows what the
+    // build just used. A failure here reads as "no path" below.
+    let exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
+    if (exe === undefined) {
+      try {
+        exe = bridge.evalTargetPathSync(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
+      } catch {
+        exe = undefined;
+      }
+    }
     if (!exe) {
       throw new DevSwitcherError(
         'EXECUTABLE_NOT_FOUND',
@@ -742,6 +776,7 @@ export const vsAdapter: LanguageAdapter = {
         'MSBuild was not found. Install Visual Studio (or Build Tools) with the C++ workload — see Doctor.',
       );
     }
+    assertValidUserProperties(config);
     // Loads the member's solution, re-reading it if it changed since the last scan (R26-10).
     const reason = await exclusionFor(project, sel, config);
     if (reason) {
@@ -753,9 +788,12 @@ export const vsAdapter: LanguageAdapter = {
       void vscode.window.showWarningMessage(`DevSwitcher: ${fallback}`);
     }
     if (!isSolution(project) && project.library !== true) {
-      const call = evalCall(project, sel, config);
       try {
-        await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties);
+        // Inside the try: writing the response file the evaluation needs can fail too (a
+        // blocked temp folder), and that must not stop a build that goes through the
+        // solution and needs no response file (R30-05).
+        const call = evalCall(project, sel, config);
+        await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
       } catch {
         // Evaluation-only failure (e.g. MSBuild < 17.8) must not block plain builds.
       }
@@ -785,7 +823,7 @@ export const vsAdapter: LanguageAdapter = {
     }
     await memberContext(project); // warm the solution model for evalCall
     const call = evalCall(project, sel, config);
-    const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties);
+    const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
     if (!exe) {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `No executable artifact for ${project.name}.`); // E6
     }

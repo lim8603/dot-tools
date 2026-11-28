@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -308,8 +308,9 @@ describe('VS chip defaults name an existing solution configuration (R26-05)', ()
 const TOOL = '{C6000000-0000-0000-0000-000000000001}';
 const DEP = '{C6000000-0000-0000-0000-000000000002}';
 
-/** `_ReviewApp` (tool/) depends on lib at solution level; Release|x64 maps to Retail|x64. */
-function underscoreSln(name: string): string {
+/** `_ReviewApp` (tool/) depends on lib at solution level; Release|x64 maps to Retail|x64,
+ *  Debug|x64 to `debugMapsTo` (a pre-build event remapping it, R30-03). */
+function underscoreSln(name: string, debugMapsTo = 'Debug'): string {
   return [
     'Microsoft Visual Studio Solution File, Format Version 12.00',
     `Project("${VC}") = "${name}", "tool\\tool.vcxproj", "${TOOL}"`,
@@ -326,11 +327,32 @@ function underscoreSln(name: string): string {
     '\tEndGlobalSection',
     '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
     ...[TOOL, DEP].flatMap((guid) => [
-      `\t\t${guid}.Debug|x64.ActiveCfg = Debug|x64`,
-      `\t\t${guid}.Debug|x64.Build.0 = Debug|x64`,
+      `\t\t${guid}.Debug|x64.ActiveCfg = ${debugMapsTo}|x64`,
+      `\t\t${guid}.Debug|x64.Build.0 = ${debugMapsTo}|x64`,
       `\t\t${guid}.Release|x64.ActiveCfg = Retail|x64`,
       `\t\t${guid}.Release|x64.Build.0 = Retail|x64`,
     ]),
+    '\tEndGlobalSection',
+    'EndGlobal',
+    '',
+  ].join('\r\n');
+}
+
+const HAN = '{C8000000-0000-0000-0000-000000000001}';
+
+/** One project in a Hangul folder (R30-02). */
+function hangulSln(): string {
+  return [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    `Project("${VC}") = "h", "한글\\h.vcxproj", "${HAN}"`,
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDebug|x64 = Debug|x64',
+    '\tEndGlobalSection',
+    '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
+    `\t\t${HAN}.Debug|x64.ActiveCfg = Debug|x64`,
+    `\t\t${HAN}.Debug|x64.Build.0 = Debug|x64`,
     '\tEndGlobalSection',
     'EndGlobal',
     '',
@@ -372,6 +394,7 @@ describe('VS solution members — follow-up review regressions (session #029)', 
   let dir: string;
   let tool: ProjectInfo;
   let bigApp: ProjectInfo;
+  let han: ProjectInfo;
   const none: InvocationConfig = {};
   const sel = (profile: string, project: ProjectInfo): Selection => ({ projectId: project.id, values: { profile, architecture: 'x64' } });
   const out = (...parts: string[]): string => join(dir, ...parts);
@@ -405,6 +428,26 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     });
     tool = member('tool/tool.vcxproj', 'under.sln');
     bigApp = member('app/app.vcxproj', 'big.sln');
+
+    // R30-02: a project in a Hangul folder whose output directory depends on finding its own
+    // full path in the solution configuration XML — a mangled XML lands it in fallback\.
+    mkdirSync(join(dir, '한글'));
+    // With a BOM, as Visual Studio saves it: without one MSBuild itself reads a .sln in the
+    // ANSI code page and cannot find the Hangul folder (MSB3202, measured).
+    writeFileSync(join(dir, 'hangul.sln'), `﻿${hangulSln()}`);
+    writeFileSync(
+      join(dir, '한글', 'h.vcxproj'),
+      vcxproj(
+        HAN,
+        'Application',
+        `  <PropertyGroup>
+    <OutDir>$(SolutionDir)fallback\\</OutDir>
+    <OutDir Condition="'$(BuildingSolutionFile)' == 'true' and '$(CurrentSolutionConfigurationContents.ToLowerInvariant().Contains($(MSBuildProjectFullPath.ToLowerInvariant())))' == 'True'">$(SolutionDir)solution\\</OutDir>
+  </PropertyGroup>`,
+      ),
+    );
+    writeFileSync(join(dir, '한글', 'main.cpp'), 'int main() { return 0; }\n');
+    han = member('한글/h.vcxproj', 'hangul.sln');
   });
 
   after(() => {
@@ -457,6 +500,84 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     writeFileSync(join(dir, 'under.sln'), underscoreSln('_Renamed')); // the pre-build event's save
     const task = vsAdapter.createBuildTask(tool, s, none);
     assert.ok(argsOf(task).includes('/t:_Renamed'), argsOf(task).join(' '));
+    assert.equal(await runToEnd(task), 0);
+  });
+
+  // ── Session #031 re-review findings (R30-*) ──────────────────────────────────────
+
+  it('R30-01: an imported "@file" line never reaches MSBuild — every action stops on it', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    const config: InvocationConfig = { compiler: { msbuildProperties: ['Ok=1', `@${out('evil.rsp')}`] } };
+    await assert.rejects(() => vsAdapter.prepareInvocation!(tool, s, config), /Name=Value/);
+    await assert.rejects(() => vsAdapter.createCleanTask!(tool, s, config, 'project'), /Name=Value/);
+    await assert.rejects(() => vsAdapter.createCleanTask!(tool, s, config, 'all'), /Name=Value/);
+    assert.ok(!argsOf(vsAdapter.createBuildTask(tool, s, config)).some((a) => a.startsWith('@')), 'not even in a preview');
+  });
+
+  it('R30-02: a Hangul path inside the configuration XML arrives intact — Build, Run, Clean agree', async () => {
+    const s = sel('Debug', han);
+    await vsAdapter.prepareInvocation!(han, s, none);
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(han, s, none)), 0);
+    const built = out('solution', 'h.exe');
+    assert.ok(existsSync(built), 'MSBuild\'s own solution build found the project in its XML');
+    vsAdapter.invalidateCache?.();
+    const exe = await vsAdapter.resolveExecutable(han, s, none);
+    assert.equal(exe.toLowerCase(), built.toLowerCase(), 'the response file carried the Hangul path');
+    assert.equal(await runToEnd((await vsAdapter.createCleanTask!(han, s, none, 'project'))!), 0);
+    assert.equal(existsSync(built), false, 'Clean removed what the build wrote');
+  });
+
+  it('R30-03: a pre-build event that remaps the configuration — Run follows the build', async () => {
+    const s = sel('Debug', tool);
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    await vsAdapter.prepareInvocation!(tool, s, none); // warms the Debug path
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp', 'Retail')); // the pre-build's save
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, none)), 0);
+    const built = out('x64', 'Retail', 'tool.exe');
+    assert.ok(existsSync(built), 'the build used the new mapping');
+    const run = vsAdapter.createRunTask(tool, s, none);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), built.toLowerCase());
+  });
+
+  it('R30-05: a blocked response-file folder does not stop a build through the solution', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const blocked = out('blocked-temp');
+    mkdirSync(blocked);
+    writeFileSync(join(blocked, 'devswitcher-vs'), 'a file where the folder should be');
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+    process.env.TEMP = blocked;
+    process.env.TMP = blocked;
+    try {
+      vsAdapter.invalidateCache?.(); // a cold path cache: prepare has to evaluate
+      const s = sel('Debug', tool);
+      await vsAdapter.prepareInvocation!(tool, s, none);
+      assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, none)), 0);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+  });
+
+  it('R30-06: a same-size save with its modification time set back is still seen', async () => {
+    const path = join(dir, 'under.sln');
+    // Whole seconds, so the restored time is exactly the original (a Date round-trip can be
+    // off by 100 ns on NTFS and would make the change visible by accident).
+    const fixed = Math.floor(Date.now() / 1000) - 60;
+    writeFileSync(path, underscoreSln('_ReviewApp'));
+    utimesSync(path, fixed, fixed);
+    const s = sel('Debug', tool);
+    await vsAdapter.prepareInvocation!(tool, s, none);
+    writeFileSync(path, underscoreSln('_ReviewApq')); // same length
+    utimesSync(path, fixed, fixed); // a tool restoring the timestamp
+    assert.equal(statSync(path).mtimeMs, fixed * 1000, 'same modification time as when it was read');
+    const task = vsAdapter.createBuildTask(tool, s, none);
+    assert.ok(argsOf(task).includes('/t:_ReviewApq'), argsOf(task).join(' '));
     assert.equal(await runToEnd(task), 0);
   });
 });

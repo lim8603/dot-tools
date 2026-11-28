@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   VsBridge,
   type VsExec,
@@ -19,6 +19,8 @@ import {
   parseVcxprojConfigurations,
   resolveSlnRef,
   effectiveConfiguration,
+  invalidMsbuildProperties,
+  responseFile,
   memberUserProperties,
   msbuildEscape,
   solutionContextProperties,
@@ -217,6 +219,25 @@ describe('classifyVsManifests (A안: vcxproj only, solutions as roots)', () => {
     // Case-sensitive file systems keep exact matching.
     assert.equal(classifyVsManifests(entries).find((r) => r.kind === 'vcxproj')?.role, 'root');
   });
+  it('R30-08: two real files differing only in case stay two projects, each with its solution', () => {
+    const entries: Parameters<typeof classifyVsManifests>[0] = [
+      { rel: 'a.slnx', kind: 'slnx', content: '<Solution><Project Path="App.vcxproj" /></Solution>' },
+      { rel: 'b.slnx', kind: 'slnx', content: '<Solution><Project Path="app.vcxproj" /></Solution>' },
+      { rel: 'c.slnx', kind: 'slnx', content: '<Solution><Project Path="APP.vcxproj" /></Solution>' },
+      { rel: 'App.vcxproj', kind: 'vcxproj', content: VCXPROJ_EXE },
+      { rel: 'app.vcxproj', kind: 'vcxproj', content: VCXPROJ_EXE },
+    ];
+    const roles = classifyVsManifests(entries, { ignoreCase: true });
+    assert.deepEqual(
+      roles.filter((r) => r.kind === 'vcxproj').map((r) => [r.rel, r.parentRel]),
+      [
+        ['App.vcxproj', 'a.slnx'],
+        ['app.vcxproj', 'b.slnx'],
+      ],
+    );
+    // `APP.vcxproj` matches both ignoring case — ambiguous, so c.slnx claims neither.
+    assert.deepEqual(roles.filter((r) => r.role === 'root').map((r) => r.rel), ['a.slnx', 'b.slnx']);
+  });
   it('a vcxproj referenced by two solutions belongs to the first in rel order', () => {
     const ref = 'Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "app", "app\\app.vcxproj", "{1}"';
     const roles = classifyVsManifests([
@@ -270,20 +291,29 @@ describe('msbuild argument assembly', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
     try {
       const xml = '<SolutionConfiguration>\r\n  <P a="1;2">Debug|x64</P>\r\n</SolutionConfiguration>';
-      const props = solutionContextProperties('C:\\s\\demo.sln', xml, dir);
-      assert.equal(props[0], 'BuildingSolutionFile=true');
-      // R28-01: the configuration XML travels in a response file, whitespace escaped too.
-      assert.match(props[1], /^@.*ctx-[0-9a-f]{40}\.rsp$/);
+      const ctx = solutionContextProperties('C:\\s\\demo.sln', xml, dir);
+      assert.deepEqual(ctx.properties.map((p) => p.split('=')[0]), [
+        'BuildingSolutionFile',
+        'SolutionDir',
+        'SolutionExt',
+        'SolutionFileName',
+        'SolutionName',
+        'SolutionPath',
+      ]);
+      // R28-01: the configuration XML travels in a response file, whitespace escaped too;
+      // R30-02: with a UTF-8 BOM, or MSBuild reads it in the ANSI code page.
+      assert.equal(ctx.responseFiles.length, 1);
+      assert.match(ctx.responseFiles[0], /ctx-[0-9a-f]{40}\.rsp$/);
       assert.equal(
-        readFileSync(props[1].slice(1), 'utf8'),
-        '-p:CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A%20%20<P%20a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>\r\n',
+        readFileSync(ctx.responseFiles[0], 'utf8'),
+        '\uFEFF-p:CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A%20%20<P%20a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>\r\n',
       );
-      assert.equal(solutionContextProperties('C:\\s\\demo.sln', xml, dir)[1], props[1], 'same content → same file');
-      assert.deepEqual(props.slice(2).map((p) => p.split('=')[0]), ['SolutionDir', 'SolutionExt', 'SolutionFileName', 'SolutionName', 'SolutionPath']);
+      assert.deepEqual(solutionContextProperties('C:\\s\\demo.sln', xml, dir).responseFiles, ctx.responseFiles, 'same content → same file');
       assert.equal(msbuildEscape('a%b'), 'a%25b');
-      // A response file goes in as @path, not /p:.
-      assert.deepEqual(msbuildBuildArgs('a.vcxproj', 'D', 'x64', ['@C:\\t\\x.rsp', 'A=1']).slice(3, 5), ['@C:\\t\\x.rsp', '/p:A=1']);
-      assert.deepEqual(targetPathArgs('a.vcxproj', 'D', 'x64', ['@C:\\t\\x.rsp']).slice(4), ['@C:\\t\\x.rsp']);
+      // Response files are their own argument, before the properties — never from a property.
+      assert.deepEqual(msbuildBuildArgs('a.vcxproj', 'D', 'x64', ['A=1'], undefined, ['C:\\t\\x.rsp']).slice(3, 5), ['@C:\\t\\x.rsp', '/p:A=1']);
+      assert.deepEqual(targetPathArgs('a.vcxproj', 'D', 'x64', ['A=1'], ['C:\\t\\x.rsp']).slice(4), ['@C:\\t\\x.rsp', '-p:A=1']);
+      assert.deepEqual(msbuildBuildArgs('a.vcxproj', 'D', 'x64', ['@evil.rsp']).slice(3, 4), ['/p:@evil.rsp'], 'a property stays a property');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -312,7 +342,29 @@ describe('msbuild argument assembly', () => {
     assert.deepEqual(eff(['Marker=test,Configuration=Release']), { configuration: 'Debug', platform: 'x64' }, 'one property: Marker');
     assert.deepEqual(eff(['Marker="part;rest";Configuration=Release']), { configuration: 'Debug', platform: 'x64' });
     assert.deepEqual(eff(['Configuration=Re%6Cease']), { configuration: 'Release', platform: 'x64' }, "%XX is MSBuild's escape");
-    assert.deepEqual(userMsbuildProperties(['NoEquals']), ['NoEquals'], 'left for MSBuild to reject');
+  });
+  // R30-01 / R30-09: a line that is not Name=Value with a valid name never reaches MSBuild
+  // — an imported `@file` would otherwise be a response file of arbitrary switches.
+  it('R30-01/09: only valid Name=Value lines pass; the rest are named for the adapter to stop on', () => {
+    const lines = ['@C:\\evil.rsp', 'Configuration', '=x', '1A=2', 'A B=1', '-t:Evil', 'Ok=1', '/p:_X.y-z=2', '@A=1'];
+    assert.deepEqual(userMsbuildProperties(lines), ['Ok=1', '_X.y-z=2']);
+    assert.deepEqual(invalidMsbuildProperties(lines), ['@C:\\evil.rsp', 'Configuration', '=x', '1A=2', 'A B=1', '-t:Evil', '@A=1']);
+    assert.deepEqual(invalidMsbuildProperties(['A=1', '  ', 'B=2']), []);
+    // A bare Configuration line is not silently dropped from the member path either.
+    assert.deepEqual(memberUserProperties(userMsbuildProperties(['Configuration', 'A=1'])), ['A=1']);
+  });
+  // R30-04: a half-written or empty leftover under the final name is replaced, not reused.
+  it('R30-04: an existing response file is reused only when complete', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    try {
+      const first = responseFile(['A=1'], dir);
+      writeFileSync(first, ''); // a leftover truncated to nothing
+      assert.equal(responseFile(['A=1'], dir), first);
+      assert.equal(readFileSync(first, 'utf8'), '\uFEFF-p:A=1\r\n');
+      assert.deepEqual(readdirSync(dir), [basename(first)], 'no temp files left behind');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('properties land as /p: on build and -p: on eval, in order (build + eval agree)', () => {
     const props = ['SolutionDir=C:\\src\\demo\\', 'SolutionName=demo', 'Flavor=3'];

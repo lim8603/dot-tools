@@ -200,16 +200,21 @@ function pushUnique(list: string[], value: string): void {
   }
 }
 
-/** Decode the predefined XML entities and character references (attribute values). */
+const XML_ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+
+/** Decode the predefined XML entities and character references (attribute values) in one
+ *  pass, as an XML reader does: `&#38;amp;` is the text `&amp;`, not `&` (R30-07 — chained
+ *  replacements decoded the `&` a reference produced a second time). */
 function xmlDecode(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|quot|apos|amp);/g, (whole, ref: string) => {
+    if (ref.startsWith('#x') || ref.startsWith('#X')) {
+      return String.fromCodePoint(parseInt(ref.slice(2), 16));
+    }
+    if (ref.startsWith('#')) {
+      return String.fromCodePoint(parseInt(ref.slice(1), 10));
+    }
+    return XML_ENTITIES[ref] ?? whole;
+  });
 }
 
 /**
