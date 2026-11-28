@@ -46,7 +46,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   per line, passed as `/p:` to build, clean and the run/debug path lookup, after everything
   DevSwitcher sets, so they can override it. Each line is one property and its value is
   taken as written, `;` and `,` included (`DefineConstants=A;B` is one property); `%XX` is
-  MSBuild's escape.
+  MSBuild's escape. Each line is trimmed (write `%20` for an outer space). A line that is
+  not `Name=Value` with a valid property name stops Build, Run, Debug and Clean alike with
+  a message naming it — it is never passed to MSBuild as anything else.
 
 ### Known issues
 

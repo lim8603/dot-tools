@@ -179,3 +179,18 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 464, 통합 단일 46 + 1 pending(POSIX 전용), 멀티루트 4.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 269.44 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `devswitcher-vs` · `ctx-` · `_LoadRestoreGraphEntryPoints` 존재.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 대체 경로 경고 토스트의 화면 표시.
+
+### EV-029 재리뷰 (세션 #031, 2026-11-28)
+
+- `a57af40..72ec5f2`의 R28-01~08과 R26 회귀를 확인했다. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 464건, VS Code 통합 단일 루트 46건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건을 건너뛰었다.
+- 200개 프로젝트 솔루션의 Run 경로 조회와 프로젝트 Clean이 통과했다. 별도 MSBuild 18.12.3.55912 실측에서 가져온 속성의 응답 파일이 경로 평가 중 타깃을 실행했고, BOM 없는 응답 파일이 한글 절대 경로를 손상시켜 Run·Clean 경로가 Build와 달라졌다.
+- 세부 결과와 재현은 `members/Seunghyun/workspace/session_logs/session_2026-11-28_031.md`에 기록했다. R30-01~09 후속 조치와 회귀 검증이 남았다. 회사 실사용, 실제 cppvsdbg 시작, 원격 호스트, VSIX 재설치는 이번 리뷰에서 실행하지 않았다.
+
+### EV-029 갱신 — 재리뷰 지적 R30-01~09 처리 (세션 #032, 2026-11-28)
+
+- 실측(MSBuild 18.12): BOM 없는 `.sln`은 MSBuild 자신이 ANSI로 읽어 한글 폴더 멤버를 찾지 못한다(MSB3202) — Visual Studio는 BOM을 붙여 저장하므로 픽스처도 그렇게 쓴다. 응답 파일도 같은 이유로 BOM.
+- 회귀 통합 `vsReviewRegressions.test.ts` 재리뷰 5건(한글 폴더): R30-01 `@file` 줄 → prepare · 프로젝트/전체 Clean이 같은 오류, 빌드 인자에 `@` 없음 · R30-02 한글 경로 XML로 Build · Run · Clean 일치 · R30-03 pre-build가 대응을 바꾼 뒤 Run 경로가 빌드 출력 · R30-05 임시 폴더가 막혀도 솔루션 경유 빌드 성공 · R30-06 같은 크기 저장 + mtime 되돌림(정수 초로 정확히 고정). **수정 전 코드(`72ec5f2`)로 5건 실패 → 수정 후 통과.** (R30-06은 처음 Date로 시각을 되돌렸을 때 100 ns 반올림 차이로 옛 코드도 통과해, 정수 초 고정으로 고친 뒤 대조했다.)
+- 단위: R30-01/09 줄 검증 · 응답 파일 별도 인자 · R30-02 BOM · R30-04 빈 잔여 파일 재작성 · 임시 파일 정리 · R30-07 엔티티 · R30-08 대소문자 구분 두 파일. **수정 전 코드로 5건 실패 → 수정 후 통과.**
+- 검증: tsc · eslint · `git diff --check` Pass, unit 468, 통합 단일 51 + 1 pending(POSIX 전용), 멀티루트 4.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 270.1 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `VS_INVALID_PROPERTY` · BOM · `renameSync` · `spawnSync` 존재.
+- 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 원격 확장 호스트, 경고 토스트 화면, R30-04의 두 프로세스 동시 쓰기(단일 프로세스 단위 테스트와 rename 설계로만 확인).
