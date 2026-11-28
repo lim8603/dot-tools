@@ -164,3 +164,18 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 459, 통합 단일 42 + 1 pending(POSIX 전용), 멀티루트 4.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 268.63 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `BuildingSolutionFile=true` · `CurrentSolutionConfigurationContents=` · `BuildProjectReferences=false` · `Solution:` 존재.
 - 미확인: 회사 실제 솔루션 실사용(Human 몫), 실제 Debug 세션 시작(cppvsdbg — 경로 계산은 Run과 같은 `resolveExecutable`로 확인), R26-07 대체 경로 경고 토스트의 화면 표시.
+
+### EV-029 보완 리뷰 (세션 #029, 2026-11-28)
+
+- 검토 대상은 `802763a..a57af40`이다. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 459건, VS Code 통합 단일 루트 42건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건을 건너뛰었다.
+- MSBuild 18.12.3.55912 추가 실측에서 200개 프로젝트 솔루션은 멤버 Build가 성공했으나 직접 `TargetPath` 조회와 프로젝트 Clean은 `ENAMETOOLONG`이었다. 쉼표로 구분한 `/p:`에서는 솔루션 Build가 `Retail`을, Run 경로 조회가 `Release`를 사용했다.
+- 세부 결과와 재현은 `members/Seunghyun/workspace/session_logs/session_2026-11-28_029.md`에 기록했다. R28-01~08 후속 조치와 회귀 검증이 남았다. 이번 리뷰에서는 회사 솔루션, 실제 cppvsdbg 시작, VSIX 재설치를 실행하지 않았다.
+
+### EV-029 갱신 — 보완 리뷰 지적 R28-01~08 처리 (세션 #030, 2026-11-28)
+
+- 실측(MSBuild 18.12, node execFile): 응답 파일의 60,000자 `%XX` 값이 그대로 도착, 응답 파일은 놓인 자리에서 처리. `/p:`는 `;` · `,`로 나누고 `%XX`를 풀며, 값에 `"`가 있으면 실행기 인용에 따라 분리가 달라진다. 상세 ADR-026 「보완 리뷰 후속」.
+- 회귀 통합 `vsReviewRegressions.test.ts` 보완 4건 + R26-05 케이스 보강(공백 · 한글이 든 폴더): R28-01 200개 프로젝트 솔루션의 경로 조회 · 프로젝트 Clean(응답 파일 40,000바이트 초과, 명령줄 8,000자 미만) · R28-02 · R28-03 · R28-07 · R28-08. **수정 전 코드(`a57af40`)로 5건 실패 → 수정 후 통과.**
+- 단위: R28-02 · 03 · 04 · 05 · 06 · 08 및 응답 파일 형식. **수정 전 코드로 7건 실패 → 수정 후 통과.**
+- 검증: tsc · eslint · `git diff --check` Pass, unit 464, 통합 단일 46 + 1 pending(POSIX 전용), 멀티루트 4.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 269.44 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `devswitcher-vs` · `ctx-` · `_LoadRestoreGraphEntryPoints` 존재.
+- 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 대체 경로 경고 토스트의 화면 표시.

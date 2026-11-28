@@ -44,7 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Visual Studio: free-form MSBuild properties** on the settings page — `Name=Value`, one
   per line, passed as `/p:` to build, clean and the run/debug path lookup, after everything
-  DevSwitcher sets, so they can override it.
+  DevSwitcher sets, so they can override it. Each line is one property and its value is
+  taken as written, `;` and `,` included (`DefineConstants=A;B` is one property); `%XX` is
+  MSBuild's escape.
 
 ### Known issues
 

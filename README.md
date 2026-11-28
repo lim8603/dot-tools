@@ -116,8 +116,9 @@ path resolution uses MSBuild's own evaluation (`-getProperty:TargetPath`, MSBuil
 builds work on older MSBuild too). A project's Configuration and Platform chips list its
 solution's configurations, as Visual Studio's Configuration Manager does; a project the
 selected solution configuration does not build says so instead of building. For anything
-else, the settings page takes free-form **MSBuild properties** (`Name=Value`, one per line),
-passed as `/p:` to every build, clean and path lookup.
+else, the settings page takes free-form **MSBuild properties** (`Name=Value`, one per line,
+the value as written — `;` and `,` included), passed as `/p:` to every build, clean and path
+lookup.
 
 <details>
 <summary><b>See each language's status bar</b></summary>
