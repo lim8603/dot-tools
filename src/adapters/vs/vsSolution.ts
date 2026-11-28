@@ -80,11 +80,14 @@ const CLEANSED = /[%$@;.()']/g;
  *  a project `clean` builds via `Solution:clean`, cleans via `Solution:clean:Clean`). */
 const DISAMBIGUATED = ['build', 'clean', 'rebuild', 'publish'];
 
-/** The metaproj's own targets (MSBuild 18 + its NuGet restore targets, measured R26-01).
- *  A project whose unique name equals one of these gets no build target of its own — the
- *  metaproj's wins, so `/t:Restore` would restore instead of building the project `Restore`.
- *  Its `:Clean` target is still the project's. Every `_`-prefixed name is treated the same
- *  way: the restore targets' private names change with the NuGet version. */
+/** The metaproj's own targets (MSBuild 18.12 + its NuGet restore targets, the full list
+ *  measured from an emitted metaproj, R26-01). A project whose unique name equals one of
+ *  these gets no build target of its own — the metaproj's wins, so `/t:Restore` would
+ *  restore instead of building the project `Restore`. Its `:Clean` target is still the
+ *  project's. Only these exact names: any other `_`-prefixed name is an ordinary project
+ *  target (R28-03, measured: `/t:_ReviewApp` builds it and its dependencies). A newer NuGet
+ *  may add a private target this list lacks; such a project builds the restore target's
+ *  way instead of its own — the cost of naming a project after an internal target. */
 const METAPROJ_TARGETS = new Set(
   [
     'CollectCentralPackageVersions',
@@ -100,6 +103,40 @@ const METAPROJ_TARGETS = new Set(
     'ValidateProjects',
     'ValidateSolutionConfiguration',
     'ValidateToolsVersions',
+    '_CollectRestoreInputs',
+    '_FilterRestoreGraphProjectInputItems',
+    '_GenerateDotnetCliToolReferenceSpecs',
+    '_GenerateProjectRestoreGraph',
+    '_GenerateProjectRestoreGraphAllFrameworks',
+    '_GenerateProjectRestoreGraphCurrentProject',
+    '_GenerateProjectRestoreGraphPerFramework',
+    '_GenerateRestoreDependencies',
+    '_GenerateRestoreGraph',
+    '_GenerateRestoreGraphProjectEntry',
+    '_GenerateRestoreProjectPathItems',
+    '_GenerateRestoreProjectPathItemsAllFrameworks',
+    '_GenerateRestoreProjectPathItemsCurrentProject',
+    '_GenerateRestoreProjectPathItemsPerFramework',
+    '_GenerateRestoreProjectPathWalk',
+    '_GenerateRestoreProjectSpec',
+    '_GenerateRestoreSpecs',
+    '_GetAllRestoreProjectPathItems',
+    '_GetRestoreFallbackFoldersOverride',
+    '_GetRestorePackagesPathOverride',
+    '_GetRestoreProjectStyle',
+    '_GetRestoreRepositoryPathOverride',
+    '_GetRestoreSettings',
+    '_GetRestoreSettingsAllFrameworks',
+    '_GetRestoreSettingsCurrentProject',
+    '_GetRestoreSettingsOverrides',
+    '_GetRestoreSettingsPerFramework',
+    '_GetRestoreSourcesOverride',
+    '_GetRestoreTargetFrameworkOverride',
+    '_GetRestoreTargetFrameworksAsItems',
+    '_GetRestoreTargetFrameworksOutput',
+    '_GetTargetFrameworkOverrides',
+    '_IsProjectRestoreSupported',
+    '_LoadRestoreGraphEntryPoints',
   ].map((name) => name.toLowerCase()),
 );
 
@@ -128,8 +165,7 @@ export function solutionTarget(member: SolutionMember, action: 'build' | 'clean'
   if (action === 'clean') {
     return `${member.target}:Clean`;
   }
-  const lower = member.target.toLowerCase();
-  return METAPROJ_TARGETS.has(lower) || lower.startsWith('_') ? undefined : member.target;
+  return METAPROJ_TARGETS.has(member.target.toLowerCase()) ? undefined : member.target;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -176,10 +212,22 @@ function xmlDecode(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/** An attribute value, double- or single-quoted (both are XML, R26-03). */
+/**
+ * An attribute value, double- or single-quoted (both are XML, R26-03). The attribute list is
+ * read pair by pair from the start, so text inside another attribute's value — a
+ * `DisplayName="My Path='ghost.vcxproj'"` — is never taken for an attribute (R28-04).
+ * Names compare ignoring case, as before.
+ */
 function attr(tag: string, name: string): string | undefined {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
-  return m ? xmlDecode(m[1] ?? m[2]) : undefined;
+  const pair = /\s*([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+  const wanted = name.toLowerCase();
+  let found: string | undefined;
+  for (let m = pair.exec(tag); m; m = pair.exec(tag)) {
+    if (found === undefined && m[1].toLowerCase() === wanted) {
+      found = xmlDecode(m[2] ?? m[3]);
+    }
+  }
+  return found;
 }
 
 /** Remove what an XML reader skips — comments, CDATA, processing instructions — so a
@@ -434,22 +482,31 @@ export function findPair(model: SolutionModel, configuration: string, platform: 
  * The default chip values for a solution (root or member): Debug and x64 when that
  * combination exists, otherwise an existing one — never two defaults that are each
  * listed but do not exist together (R26-05: `Debug|x86` + `Release|x64` must not seed
- * `Debug|x64`). `configuration` is the already-chosen configuration, when there is one.
+ * `Debug|x64`). `chosen` holds what is already stored: the missing value is picked among
+ * the pairs that go with it — a stored platform constrains the configuration as much as a
+ * stored configuration constrains the platform (R28-08).
  */
 export function defaultPair(
   model: Pick<SolutionModel, 'configurations' | 'platforms' | 'pairs'>,
-  configuration?: string,
+  chosen: { configuration?: string; platform?: string } = {},
 ): { configuration?: string; platform?: string } {
-  const split = (pair: string): [string, string] => {
+  const same = (a: string, b: string | undefined): boolean => b !== undefined && a.toLowerCase() === b.toLowerCase();
+  const pairs = model.pairs.map((pair): [string, string] => {
     const idx = pair.indexOf('|');
     return [pair.slice(0, idx), pair.slice(idx + 1)];
-  };
-  const pairs = model.pairs.map(split);
+  });
+  const prefer = (names: string[], preferred: string): string | undefined =>
+    names.includes(preferred) ? preferred : names[0];
+
+  // Configuration: among the pairs with the stored platform, when one is stored.
+  const forPlatform = pairs.filter(([, p]) => chosen.platform === undefined || same(p, chosen.platform)).map(([c]) => c);
   const cfg =
-    configuration ??
-    (pairs.some(([c]) => c === 'Debug') ? 'Debug' : (pairs[0]?.[0] ?? model.configurations[0]));
-  const withCfg = pairs.filter(([c]) => cfg !== undefined && c.toLowerCase() === cfg.toLowerCase()).map(([, p]) => p);
-  const platform = withCfg.includes('x64') ? 'x64' : (withCfg[0] ?? (model.platforms.includes('x64') ? 'x64' : model.platforms[0]));
+    chosen.configuration ??
+    prefer(forPlatform.length > 0 ? forPlatform : pairs.map(([c]) => c), 'Debug') ??
+    model.configurations[0];
+  // Platform: among the pairs with that configuration.
+  const forCfg = pairs.filter(([c]) => same(c, cfg)).map(([, p]) => p);
+  const platform = chosen.platform ?? prefer(forCfg.length > 0 ? forCfg : model.platforms, 'x64');
   return { configuration: cfg, platform };
 }
 

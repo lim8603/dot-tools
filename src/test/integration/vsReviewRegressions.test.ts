@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -297,6 +297,166 @@ describe('VS chip defaults name an existing solution configuration (R26-05)', ()
       const selection = (value: string): Selection => ({ projectId: project.id, values: { profile: value } });
       assert.equal(await platform.defaultValue!(project, { selection: selection('Debug') }), 'x86', project.id);
       assert.equal(await platform.defaultValue!(project, { selection: selection('Release') }), 'x64', project.id);
+      // R28-08: a stored platform alone picks a configuration that goes with it.
+      const platformOnly = (value: string): Selection => ({ projectId: project.id, values: { architecture: value } });
+      assert.equal(await profile.defaultValue!(project, { selection: platformOnly('x64') }), 'Release', project.id);
+      assert.equal(await profile.defaultValue!(project, { selection: platformOnly('x86') }), 'Debug', project.id);
     }
+  });
+});
+
+const TOOL = '{C6000000-0000-0000-0000-000000000001}';
+const DEP = '{C6000000-0000-0000-0000-000000000002}';
+
+/** `_ReviewApp` (tool/) depends on lib at solution level; Release|x64 maps to Retail|x64. */
+function underscoreSln(name: string): string {
+  return [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    `Project("${VC}") = "${name}", "tool\\tool.vcxproj", "${TOOL}"`,
+    '\tProjectSection(ProjectDependencies) = postProject',
+    `\t\t${DEP} = ${DEP}`,
+    '\tEndProjectSection',
+    'EndProject',
+    `Project("${VC}") = "lib", "lib\\lib.vcxproj", "${DEP}"`,
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDebug|x64 = Debug|x64',
+    '\t\tRelease|x64 = Release|x64',
+    '\tEndGlobalSection',
+    '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
+    ...[TOOL, DEP].flatMap((guid) => [
+      `\t\t${guid}.Debug|x64.ActiveCfg = Debug|x64`,
+      `\t\t${guid}.Debug|x64.Build.0 = Debug|x64`,
+      `\t\t${guid}.Release|x64.ActiveCfg = Retail|x64`,
+      `\t\t${guid}.Release|x64.Build.0 = Retail|x64`,
+    ]),
+    '\tEndGlobalSection',
+    'EndGlobal',
+    '',
+  ].join('\r\n');
+}
+
+/** A 200-project solution: app plus ghosts with long paths (only app is ever called). */
+function bigSln(): string {
+  const ghosts = Array.from({ length: 200 }, (_, i) => ({
+    guid: `{C7000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}}`,
+    rel: `modules\\${'segment-'.repeat(20)}${i}\\ghost${i}.vcxproj`,
+  }));
+  return [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    `Project("${VC}") = "app", "app\\app.vcxproj", "${APP}"`,
+    'EndProject',
+    ...ghosts.flatMap((g, i) => [`Project("${VC}") = "ghost${i}", "${g.rel}", "${g.guid}"`, 'EndProject']),
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDebug|x64 = Debug|x64',
+    '\tEndGlobalSection',
+    '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
+    ...[APP, ...ghosts.map((g) => g.guid)].flatMap((guid) => [
+      `\t\t${guid}.Debug|x64.ActiveCfg = Debug|x64`,
+      `\t\t${guid}.Debug|x64.Build.0 = Debug|x64`,
+    ]),
+    '\tEndGlobalSection',
+    'EndGlobal',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Session #029 follow-up review findings (R28-*) against real MSBuild, through VS Code's
+ * task spawn, in a folder whose name has a space and Hangul (the response file is a path).
+ */
+describe('VS solution members — follow-up review regressions (session #029)', function () {
+  this.timeout(600000);
+  let dir: string;
+  let tool: ProjectInfo;
+  let bigApp: ProjectInfo;
+  const none: InvocationConfig = {};
+  const sel = (profile: string, project: ProjectInfo): Selection => ({ projectId: project.id, values: { profile, architecture: 'x64' } });
+  const out = (...parts: string[]): string => join(dir, ...parts);
+
+  before(function () {
+    if (process.platform !== 'win32' || !findMsbuild()) {
+      this.skip();
+    }
+    dir = mkdtempSync(join(tmpdir(), 'ds vs 보완-'));
+    for (const sub of ['app', 'tool', 'lib']) {
+      mkdirSync(join(dir, sub));
+    }
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    writeFileSync(join(dir, 'big.sln'), bigSln());
+    writeFileSync(join(dir, 'tool', 'tool.vcxproj'), vcxproj(TOOL, 'Application', ''));
+    writeFileSync(join(dir, 'tool', 'main.cpp'), 'int main() { return 0; }\n');
+    writeFileSync(join(dir, 'lib', 'lib.vcxproj'), vcxproj(DEP, 'StaticLibrary', ''));
+    writeFileSync(join(dir, 'lib', 'main.cpp'), 'int lib_fn() { return 1; }\n');
+    // app: the solution-only OutDir of the R26-02 fixture, no ProjectReference.
+    writeFileSync(join(dir, 'app', 'app.vcxproj'), vcxproj(APP, 'Application', APP_EXTRA.split('\n').slice(0, 4).join('\n')));
+    writeFileSync(join(dir, 'app', 'main.cpp'), 'int main() { return 0; }\n');
+
+    const folder: vscode.WorkspaceFolder = { uri: vscode.Uri.file(dir), name: 'fu', index: 0 };
+    const member = (rel: string, parent: string): ProjectInfo => ({
+      id: `vs:${rel}`,
+      name: rel.split('/').pop()!.replace(/\.vcxproj$/, ''),
+      adapterId: 'vs',
+      manifestPath: join(dir, ...rel.split('/')),
+      workspaceFolder: folder,
+      parentId: `vs:${parent}`,
+    });
+    tool = member('tool/tool.vcxproj', 'under.sln');
+    bigApp = member('app/app.vcxproj', 'big.sln');
+  });
+
+  after(() => {
+    vsAdapter.invalidateCache?.();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('R28-01: a 200-project solution — path lookup and project Clean run (no over-long command line)', async () => {
+    const s = sel('Debug', bigApp);
+    vsAdapter.invalidateCache?.();
+    const exe = await vsAdapter.resolveExecutable(bigApp, s, none);
+    assert.equal(exe.toLowerCase(), out('solution', 'Debug', 'app.exe').toLowerCase(), 'the solution context arrived');
+    const task = (await vsAdapter.createCleanTask!(bigApp, s, none, 'project'))!;
+    const rsp = argsOf(task).find((a) => a.startsWith('@'));
+    assert.ok(rsp && statSync(rsp.slice(1)).size > 40000, `the configuration XML went into a response file: ${rsp}`);
+    assert.ok(argsOf(task).join(' ').length < 8000, 'the command line itself stays short');
+    assert.equal(await runToEnd(task), 0, 'MSBuild accepted the response file');
+  });
+
+  it('R28-03: a _-prefixed member builds through its solution, dependency first', async () => {
+    const s = sel('Debug', tool);
+    rmSync(out('x64', 'Debug', 'lib.lib'), { force: true });
+    await vsAdapter.prepareInvocation!(tool, s, none);
+    const task = vsAdapter.createBuildTask(tool, s, none);
+    assert.equal(argsOf(task)[0].toLowerCase(), out('under.sln').toLowerCase());
+    assert.ok(argsOf(task).includes('/t:_ReviewApp'), argsOf(task).join(' '));
+    assert.equal(await runToEnd(task), 0);
+    assert.ok(existsSync(out('x64', 'Debug', 'lib.lib')), 'the solution dependency was built');
+  });
+
+  it('R28-02: a property line with , and ; is one property — Build and Run agree', async () => {
+    const s = sel('Debug', tool);
+    const config: InvocationConfig = { compiler: { msbuildProperties: ['Marker=test,Configuration=Release', 'Other=a;b'] } };
+    await vsAdapter.prepareInvocation!(tool, s, config);
+    const task = vsAdapter.createBuildTask(tool, s, config);
+    assert.ok(argsOf(task).includes('/p:Marker=test%2CConfiguration=Release'), argsOf(task).join(' '));
+    assert.equal(await runToEnd(task), 0);
+    const built = out('x64', 'Debug', 'tool.exe');
+    assert.ok(existsSync(built), 'the build stayed on Debug');
+    assert.equal(existsSync(out('x64', 'Retail', 'tool.exe')), false, 'not Retail');
+    const exe = await vsAdapter.resolveExecutable(tool, s, config);
+    assert.equal(exe.toLowerCase(), built.toLowerCase());
+  });
+
+  it('R28-07: a solution saved between prepare and the build task (a pre-build event) is read again', async () => {
+    const s = sel('Debug', tool);
+    await vsAdapter.prepareInvocation!(tool, s, none); // sees _ReviewApp
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_Renamed')); // the pre-build event's save
+    const task = vsAdapter.createBuildTask(tool, s, none);
+    assert.ok(argsOf(task).includes('/t:_Renamed'), argsOf(task).join(' '));
+    assert.equal(await runToEnd(task), 0);
   });
 });

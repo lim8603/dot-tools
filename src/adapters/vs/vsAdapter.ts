@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { folderRelative, projectRelPath } from '../../core/projectPath';
@@ -112,11 +113,13 @@ async function vcxprojMeta(path: string): Promise<VcxprojMeta> {
   return meta;
 }
 
-/** A file's modification stamp (mtime + size); undefined when it cannot be read. */
-async function fileStamp(uri: vscode.Uri): Promise<string | undefined> {
+/** A file's modification stamp (mtime + size); undefined when it cannot be stat'ed. Sync on
+ *  purpose: the synchronous task builders check it too (R28-07). MSBuild reads the same
+ *  local file, so the stamp comes from where the build will read it. */
+function fileStamp(uri: vscode.Uri): string | undefined {
   try {
-    const stat = await vscode.workspace.fs.stat(uri);
-    return `${stat.mtime}:${stat.size}`;
+    const stat = statSync(uri.fsPath);
+    return `${Math.trunc(stat.mtimeMs)}:${stat.size}`;
   } catch {
     return undefined;
   }
@@ -131,7 +134,7 @@ async function solutionModel(path: string): Promise<SolutionModel | undefined> {
     return cached?.model;
   }
   const uri = vscode.Uri.file(path);
-  const stamp = await fileStamp(uri);
+  const stamp = fileStamp(uri);
   if (cached && (stamp === undefined || stamp === cached.stamp)) {
     return cached.model;
   }
@@ -176,7 +179,32 @@ async function memberContext(project: ProjectInfo): Promise<MemberContext | unde
  *  prepareInvocation fill it). */
 function peekMemberContext(project: ProjectInfo): MemberContext | undefined {
   const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
-  return solutionPath ? contextFrom(project, solutionPath, solutionCache.get(solutionPath)?.model) : undefined;
+  return solutionPath ? contextFrom(project, solutionPath, freshCachedSolution(solutionPath)) : undefined;
+}
+
+/**
+ * The cached solution model, re-read synchronously when the file changed since — for the
+ * synchronous task builders. A pre-build event runs between prepareInvocation and the
+ * build task, and may save the solution (R28-07): the task must name the saved member,
+ * not the one prepareInvocation saw. Costs one stat when nothing changed.
+ */
+function freshCachedSolution(path: string): SolutionModel | undefined {
+  const cached = solutionCache.get(path);
+  const kind = solutionKind(path);
+  if (!cached || !kind) {
+    return cached?.model;
+  }
+  const stamp = fileStamp(vscode.Uri.file(path));
+  if (stamp === undefined || stamp === cached.stamp) {
+    return cached.model;
+  }
+  try {
+    const model = parseSolution(readFileSync(path, 'utf8'), kind);
+    solutionCache.set(path, { model, stamp });
+    return model;
+  } catch {
+    return cached.model; // unreadable this instant — keep what we had
+  }
 }
 
 /** The active configuration (profile chip), default Debug. */
@@ -391,14 +419,18 @@ async function chipPairs(project: ProjectInfo): Promise<{ configurations: string
 /**
  * Seed values that exist together (R26-05): Debug and x64 when the solution (or project)
  * has `Debug|x64`, otherwise an existing combination — not two independent defaults the
- * solution never pairs (`Debug|x86` + `Release|x64` would seed `Debug|x64`). The platform
- * follows the configuration already chosen, when there is one.
+ * solution never pairs (`Debug|x86` + `Release|x64` would seed `Debug|x64`). Each follows
+ * the other when that one is already stored — the platform the configuration, and the
+ * configuration the platform (R28-08).
  */
 async function chipDefault(project: ProjectInfo, chip: 'profile' | 'architecture', sel?: Selection): Promise<string | undefined> {
   const known = await chipPairs(project);
   if (known && known.pairs.length > 0) {
-    const chosen = typeof sel?.values.profile === 'string' ? sel.values.profile : undefined;
-    const pair = defaultPair(known, chip === 'architecture' ? chosen : undefined);
+    const stored = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
+    const pair = defaultPair(
+      known,
+      chip === 'architecture' ? { configuration: stored(sel?.values.profile) } : { platform: stored(sel?.values.architecture) },
+    );
     return chip === 'profile' ? pair.configuration : pair.platform;
   }
   const ids = (await chipItems(project, chip === 'profile' ? 'configurations' : 'platforms')).map((item) => item.id);
@@ -432,10 +464,12 @@ export const vsAdapter: LanguageAdapter = {
       category: 'compiler',
       label: 'MSBuild properties',
       description:
-        'Free-form escape hatch: extra MSBuild properties, one Name=Value per line, written as ' +
-        'it would follow /p:. Passed to build, clean and the run/debug path lookup, last — so ' +
-        'an entry here overrides what DevSwitcher sets. MSBuild also reads environment ' +
-        'variables as properties — set those here too.',
+        'Free-form escape hatch: extra MSBuild properties, one Name=Value per line. The value ' +
+        'is taken as written, ; and , included (DefineConstants=A;B is one property); %XX is ' +
+        "MSBuild's escape. Passed to build, clean and the run/debug path lookup, last — so an " +
+        'entry here overrides what DevSwitcher sets. In a solution, Configuration= and ' +
+        'Platform= pick the solution configuration. MSBuild also reads environment variables ' +
+        'as properties — set those here too.',
       example: 'PreferredToolArchitecture=x64',
       injectsAs: 'MSBuild /p:<value>',
       docUrl: 'https://learn.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference',
@@ -452,7 +486,7 @@ export const vsAdapter: LanguageAdapter = {
       // The solution's configurations for a root or member, the project's own
       // ProjectConfigurations when standalone; Debug/Release fallback when undeclared.
       listItems: async (project) => chipItems(project, 'configurations'),
-      defaultValue: async (project) => chipDefault(project, 'profile'),
+      defaultValue: async (project, opts) => chipDefault(project, 'profile', opts?.selection),
     },
     {
       id: 'architecture',
@@ -498,7 +532,7 @@ export const vsAdapter: LanguageAdapter = {
         continue;
       }
       if (c.kind !== 'vcxproj') {
-        stamps.set(rel, await fileStamp(c.uri));
+        stamps.set(rel, fileStamp(c.uri));
       }
       const content = await readManifest(c.uri);
       if (content === undefined) {
@@ -509,7 +543,7 @@ export const vsAdapter: LanguageAdapter = {
 
     const contentByRel = new Map(entries.map((e) => [e.rel, e.content]));
     const projects: ProjectInfo[] = [];
-    for (const role of classifyVsManifests(entries)) {
+    for (const role of classifyVsManifests(entries, { ignoreCase: process.platform === 'win32' })) {
       const c = candidates.get(role.rel);
       const content = contentByRel.get(role.rel);
       if (!c || content === undefined) {

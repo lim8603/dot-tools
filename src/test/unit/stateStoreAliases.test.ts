@@ -67,6 +67,21 @@ describe('StateStore.reconcile — overlays follow every aliased profile (R26-06
     assert.deepEqual(store.getInvocation(ID, 'Retail').compiler, { msbuildProperties: ['A=old'] });
   });
 
+  // R28-05: a profile import may carry overlays without selections. Such a project must be
+  // among the reconcile targets (Orchestrator.gatherValidItems walks getSelectedProjectIds),
+  // or its overlays never follow a renamed profile.
+  it('an overlay-only project is a reconcile target and its overlays move', async () => {
+    const store = await storeWith({
+      selections: {},
+      invocation: { [ID]: { Retail: { compiler: { msbuildProperties: ['A=retail'] } } } },
+    });
+    assert.deepEqual(store.getSelectedProjectIds(), [ID]);
+    await store.reconcile([ID], valid, aliases);
+    assert.deepEqual(store.getInvocation(ID, 'Release').compiler, { msbuildProperties: ['A=retail'] });
+    assert.deepEqual(store.getInvocation(ID, 'Retail'), {});
+    assert.equal(store.getValue(ID, 'profile'), undefined, 'no selection is invented');
+  });
+
   it('leaves a project that was not scanned this pass alone', async () => {
     const store = await storeWith({
       selections: { [ID]: { profile: 'NativeDebug' } },

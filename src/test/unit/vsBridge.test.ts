@@ -1,4 +1,7 @@
 import { strict as assert } from 'node:assert';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   VsBridge,
   type VsExec,
@@ -203,6 +206,17 @@ describe('classifyVsManifests (A안: vcxproj only, solutions as roots)', () => {
     const roles = classifyVsManifests([{ rel: 'cs/cs.sln', kind: 'sln', content: csharpOnly }]);
     assert.deepEqual(roles, []);
   });
+  it('R28-06: on Windows a reference differing only in case still makes the project a member', () => {
+    const slnx = '<Solution><Project Path="APP/APP.VCXPROJ" /></Solution>';
+    const entries: Parameters<typeof classifyVsManifests>[0] = [
+      { rel: 'w.slnx', kind: 'slnx', content: slnx },
+      { rel: 'app/app.vcxproj', kind: 'vcxproj', content: VCXPROJ_EXE },
+    ];
+    const sub = classifyVsManifests(entries, { ignoreCase: true }).find((r) => r.kind === 'vcxproj');
+    assert.deepEqual([sub?.rel, sub?.role, sub?.parentRel], ['app/app.vcxproj', 'sub', 'w.slnx'], 'keeps the file\'s own spelling');
+    // Case-sensitive file systems keep exact matching.
+    assert.equal(classifyVsManifests(entries).find((r) => r.kind === 'vcxproj')?.role, 'root');
+  });
   it('a vcxproj referenced by two solutions belongs to the first in rel order', () => {
     const ref = 'Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "app", "app\\app.vcxproj", "{1}"';
     const roles = classifyVsManifests([
@@ -253,26 +267,52 @@ describe('msbuild argument assembly', () => {
     assert.equal(solutionProperties('C:\\a;b,c\\100%\\x.sln')[0], 'SolutionDir=C:\\a%3Bb%2Cc\\100%25\\');
   });
   it('R26-02: a member called directly gets all seven properties a solution build hands it', () => {
-    const props = solutionContextProperties('C:\\s\\demo.sln', '<SolutionConfiguration>\r\n  <P a="1;2">Debug|x64</P>\r\n</SolutionConfiguration>');
-    assert.deepEqual(props.slice(0, 2), [
-      'BuildingSolutionFile=true',
-      'CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A  <P a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>',
-    ]);
-    assert.deepEqual(props.slice(2).map((p) => p.split('=')[0]), ['SolutionDir', 'SolutionExt', 'SolutionFileName', 'SolutionName', 'SolutionPath']);
-    assert.equal(msbuildEscape('a%b'), 'a%25b');
+    const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    try {
+      const xml = '<SolutionConfiguration>\r\n  <P a="1;2">Debug|x64</P>\r\n</SolutionConfiguration>';
+      const props = solutionContextProperties('C:\\s\\demo.sln', xml, dir);
+      assert.equal(props[0], 'BuildingSolutionFile=true');
+      // R28-01: the configuration XML travels in a response file, whitespace escaped too.
+      assert.match(props[1], /^@.*ctx-[0-9a-f]{40}\.rsp$/);
+      assert.equal(
+        readFileSync(props[1].slice(1), 'utf8'),
+        '-p:CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A%20%20<P%20a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>\r\n',
+      );
+      assert.equal(solutionContextProperties('C:\\s\\demo.sln', xml, dir)[1], props[1], 'same content → same file');
+      assert.deepEqual(props.slice(2).map((p) => p.split('=')[0]), ['SolutionDir', 'SolutionExt', 'SolutionFileName', 'SolutionName', 'SolutionPath']);
+      assert.equal(msbuildEscape('a%b'), 'a%25b');
+      // A response file goes in as @path, not /p:.
+      assert.deepEqual(msbuildBuildArgs('a.vcxproj', 'D', 'x64', ['@C:\\t\\x.rsp', 'A=1']).slice(3, 5), ['@C:\\t\\x.rsp', '/p:A=1']);
+      assert.deepEqual(targetPathArgs('a.vcxproj', 'D', 'x64', ['@C:\\t\\x.rsp']).slice(4), ['@C:\\t\\x.rsp']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('R26-04: the user\'s Configuration / Platform pick the solution configuration, last one wins', () => {
-    assert.deepEqual(effectiveConfiguration('Debug', 'x86', []), { configuration: 'Debug', platform: 'x86' });
-    assert.deepEqual(effectiveConfiguration('Debug', 'x86', ['Configuration=Release', 'platform = x64']), {
-      configuration: 'Release',
-      platform: 'x64',
-    });
-    assert.deepEqual(effectiveConfiguration('Debug', 'x86', ['A=1;Configuration=Ship', 'Platform="Any CPU"']), {
-      configuration: 'Ship',
-      platform: 'Any CPU',
-    });
+    const eff = (lines: string[]): { configuration: string; platform: string } =>
+      effectiveConfiguration('Debug', 'x86', userMsbuildProperties(lines));
+    assert.deepEqual(eff([]), { configuration: 'Debug', platform: 'x86' });
+    assert.deepEqual(eff(['Configuration=Release', 'platform=x64']), { configuration: 'Release', platform: 'x64' });
+    assert.deepEqual(eff(['Configuration=Ship', 'Configuration=Release']), { configuration: 'Release', platform: 'x86' });
     // …and do not reach the member as such: the solution's mapping decides its own.
-    assert.deepEqual(memberUserProperties(['A=1;Configuration=Ship', 'Platform=x64', 'B="x;y"', 'C=2']), ['A=1', 'B="x;y"', 'C=2']);
+    assert.deepEqual(memberUserProperties(userMsbuildProperties(['A=1', 'Configuration=Ship', 'Platform=x64', 'C=2'])), ['A=1', 'C=2']);
+  });
+  // R28-02 (measured on MSBuild 18.12): on the command line `Marker=test,Configuration=Release`
+  // is two properties, `Re%6Cease` is `Release`, and a `"` makes the split depend on the
+  // spawner. One property per line, value as written, keeps MSBuild and the model in step.
+  it('R28-02: one property per line, the value as written; MSBuild and the model read the same', () => {
+    assert.deepEqual(userMsbuildProperties(['Marker=test,Configuration=Release', 'D=A;B', 'Q="x;y"', 'E=x%3By']), [
+      'Marker=test%2CConfiguration=Release',
+      'D=A%3BB',
+      'Q=%22x%3By%22',
+      'E=x%3By',
+    ]);
+    const eff = (lines: string[]): { configuration: string; platform: string } =>
+      effectiveConfiguration('Debug', 'x64', userMsbuildProperties(lines));
+    assert.deepEqual(eff(['Marker=test,Configuration=Release']), { configuration: 'Debug', platform: 'x64' }, 'one property: Marker');
+    assert.deepEqual(eff(['Marker="part;rest";Configuration=Release']), { configuration: 'Debug', platform: 'x64' });
+    assert.deepEqual(eff(['Configuration=Re%6Cease']), { configuration: 'Release', platform: 'x64' }, "%XX is MSBuild's escape");
+    assert.deepEqual(userMsbuildProperties(['NoEquals']), ['NoEquals'], 'left for MSBuild to reject');
   });
   it('properties land as /p: on build and -p: on eval, in order (build + eval agree)', () => {
     const props = ['SolutionDir=C:\\src\\demo\\', 'SolutionName=demo', 'Flavor=3'];

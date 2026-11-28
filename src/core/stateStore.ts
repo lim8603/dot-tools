@@ -46,9 +46,11 @@ export class StateStore {
     return this.state.selections[projectId]?.[chipId];
   }
 
-  /** Project ids that already have a stored selection (targets for reconcile). */
+  /** Project ids with anything stored — a selection or an overlay (targets for reconcile).
+   *  An overlay alone is a real state: a profile import may carry one without selections,
+   *  and its profile keys still need renaming when chip ids change (R28-05). */
   getSelectedProjectIds(): string[] {
-    return Object.keys(this.state.selections);
+    return [...new Set([...Object.keys(this.state.selections), ...Object.keys(this.state.invocation)])];
   }
 
   async setValue(projectId: string, chipId: string, value: ChipValue): Promise<void> {

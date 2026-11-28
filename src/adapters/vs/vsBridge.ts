@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DevSwitcherError } from '../../core/errors';
 import { parseSolution } from './vsSolution';
@@ -184,11 +187,15 @@ export interface VsManifestRole {
  * solution) is dropped entirely. A vcxproj referenced by several solutions belongs
  * to the first in rel order (deterministic).
  */
-export function classifyVsManifests(entries: VsManifestEntry[]): VsManifestRole[] {
-  const vcxByRel = new Map<string, VsManifestEntry>();
+export function classifyVsManifests(entries: VsManifestEntry[], options: { ignoreCase?: boolean } = {}): VsManifestRole[] {
+  // On Windows a solution's `APP.VCXPROJ` is the detected `app.vcxproj` — MSBuild builds it
+  // (measured R28-06); matching case-sensitively left the member standalone, outside its
+  // solution's context. The member keeps the detected file's own spelling.
+  const key = (rel: string): string => (options.ignoreCase ? rel.toLowerCase() : rel);
+  const vcxByKey = new Map<string, VsManifestEntry>();
   for (const entry of entries) {
     if (entry.kind === 'vcxproj') {
-      vcxByRel.set(entry.rel, entry);
+      vcxByKey.set(key(entry.rel), entry);
     }
   }
   const solutions = entries
@@ -196,25 +203,25 @@ export function classifyVsManifests(entries: VsManifestEntry[]): VsManifestRole[
     .sort((a, b) => a.rel.localeCompare(b.rel));
 
   const roles: VsManifestRole[] = [];
-  const parentOf = new Map<string, string>(); // vcxproj rel → owning solution rel
+  const parentOf = new Map<string, string>(); // vcxproj key → owning solution rel
   for (const sln of solutions) {
     const refs = sln.kind === 'sln' ? parseSlnProjects(sln.content) : parseSlnxProjects(sln.content);
     const members = refs
       .filter((ref) => /\.vcxproj$/i.test(ref))
-      .map((ref) => resolveSlnRef(sln.rel, ref))
-      .filter((rel) => vcxByRel.has(rel) && !parentOf.has(rel));
+      .map((ref) => key(resolveSlnRef(sln.rel, ref)))
+      .filter((k) => vcxByKey.has(k) && !parentOf.has(k));
     if (members.length === 0) {
       continue; // no detected C++ members — not a switcher entry (C#-only solutions etc.)
     }
     roles.push({ rel: sln.rel, kind: sln.kind, role: 'root', library: false });
-    for (const member of members) {
+    for (const member of new Set(members)) {
       parentOf.set(member, sln.rel);
     }
   }
-  for (const [rel, entry] of vcxByRel) {
-    const parentRel = parentOf.get(rel);
+  for (const [k, entry] of vcxByKey) {
+    const parentRel = parentOf.get(k);
     roles.push({
-      rel,
+      rel: entry.rel,
       kind: 'vcxproj',
       role: parentRel === undefined ? 'root' : 'sub',
       parentRel,
@@ -264,39 +271,43 @@ export function solutionProperties(solutionPath: string): string[] {
 }
 
 /**
+ * Write `properties` (`Name=Value`, already MSBuild-escaped) to an MSBuild response file
+ * and return its `@path` argument — for values too long for a command line (R28-01: a
+ * 200-project solution's configuration XML is ~56,000 characters; Windows refuses a command
+ * line over 32,767 with ENAMETOOLONG). MSBuild reads the file's switches in place, so
+ * argument order (and "last /p: wins") is unchanged; whitespace is escaped too, since a
+ * response file separates arguments on it (measured on MSBuild 18.12: a 60,000-character
+ * `%20`/`%3B`/`%22`-escaped value arrives intact). The file is named by its content, so
+ * the same context reuses it and the TargetPath cache key stays stable.
+ */
+export function responseFileArg(properties: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string {
+  const text = properties.map((p) => `-p:${p.replace(/[ \t]/g, (c) => (c === ' ' ? '%20' : '%09'))}`).join('\r\n') + '\r\n';
+  const file = join(dir, `ctx-${createHash('sha1').update(text).digest('hex')}.rsp`);
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, text, 'utf8');
+  }
+  return `@${file}`;
+}
+
+/**
  * Everything `msbuild x.sln` hands each project it builds, besides Configuration/Platform
  * — the generated metaproj's `Properties=` (measured on MSBuild 18): `BuildingSolutionFile`,
  * `CurrentSolutionConfigurationContents` and the five solution macros. A member called
  * directly (the TargetPath evaluation, "this project only" Clean) gets all seven, so a
- * project that reads any of them sees the solution build's values (R26-02).
+ * project that reads any of them sees the solution build's values (R26-02). The
+ * configuration XML grows with the solution, so it travels in a response file (R28-01).
  */
-export function solutionContextProperties(solutionPath: string, configurationContents: string): string[] {
+export function solutionContextProperties(
+  solutionPath: string,
+  configurationContents: string,
+  responseDir?: string,
+): string[] {
   return [
     'BuildingSolutionFile=true',
-    `CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`,
+    responseFileArg([`CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`], responseDir),
     ...solutionProperties(solutionPath),
   ];
-}
-
-/** Split one `/p:` value into its `Name=Value` parts on `;` outside double quotes, the way
- *  MSBuild does (`A=1;B="x;y"` is two properties). */
-function splitPropertyList(value: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let quoted = false;
-  for (const c of value) {
-    if (c === '"') {
-      quoted = !quoted;
-    }
-    if (c === ';' && !quoted) {
-      parts.push(current);
-      current = '';
-      continue;
-    }
-    current += c;
-  }
-  parts.push(current);
-  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 }
 
 function propertyName(property: string): string {
@@ -304,11 +315,18 @@ function propertyName(property: string): string {
   return (idx === -1 ? property : property.slice(0, idx)).trim().toLowerCase();
 }
 
+/** MSBuild's own unescape (`%XX` → the character), as it reads a command-line value. */
+function msbuildUnescape(value: string): string {
+  return value.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
 /**
  * The solution configuration a build actually uses: the chips, unless the user's own
  * MSBuild properties set `Configuration` / `Platform` — the last one wins, as on MSBuild's
  * command line (R26-04). For a member this picks the *solution* configuration; the
- * project's own then comes from the solution's mapping, as in a solution build.
+ * project's own then comes from the solution's mapping, as in a solution build. Reads the
+ * values exactly as MSBuild receives them (userMsbuildProperties output: one property per
+ * entry, `%XX` unescaped — R28-02).
  */
 export function effectiveConfiguration(
   configuration: string,
@@ -317,9 +335,13 @@ export function effectiveConfiguration(
 ): { configuration: string; platform: string } {
   let cfg = configuration;
   let plat = platform;
-  for (const property of userProperties.flatMap(splitPropertyList)) {
+  for (const property of userProperties) {
+    const idx = property.indexOf('=');
+    if (idx === -1) {
+      continue; // not a property — MSBuild rejects it itself (MSB1006)
+    }
     const name = propertyName(property);
-    const value = property.slice(property.indexOf('=') + 1).trim().replace(/^"(.*)"$/, '$1');
+    const value = msbuildUnescape(property.slice(idx + 1));
     if (name === 'configuration') {
       cfg = value;
     } else if (name === 'platform') {
@@ -335,15 +357,22 @@ export function effectiveConfiguration(
  * replaced by the mapped project configuration (R26-04).
  */
 export function memberUserProperties(userProperties: readonly string[]): string[] {
-  return userProperties
-    .flatMap(splitPropertyList)
-    .filter((property) => !['configuration', 'platform'].includes(propertyName(property)));
+  return userProperties.filter((property) => !['configuration', 'platform'].includes(propertyName(property)));
 }
 
 /**
- * The user's own MSBuild properties from the settings page (ADR-026): one `Name=Value`
- * per line, written as it would follow `/p:`. Blank lines are dropped, and a pasted
- * `/p:` · `-p:` · `/property:` prefix is stripped so it is not doubled.
+ * The user's own MSBuild properties from the settings page (ADR-026), ready for `/p:`.
+ *
+ * One property per line: `Name=Value`, the value taken as written — `;` and `,` included
+ * (`DefineConstants=A;B` is one property) — with `%XX` as MSBuild's own escape. On the
+ * command line MSBuild would split a value on `;` and `,`, and a `"` makes the split depend
+ * on how the launching process quotes the argument (measured: the same text splits one way
+ * under one spawner and not under another). So DevSwitcher escapes `;` `,` `"` itself:
+ * what MSBuild receives is always one property with exactly the typed value, and the
+ * configuration model (effectiveConfiguration) reads the same value (R28-02).
+ *
+ * Blank lines are dropped, a pasted `/p:` · `-p:` · `/property:` prefix is stripped so it
+ * is not doubled, and a line with no `=` is passed unchanged for MSBuild to reject.
  */
 export function userMsbuildProperties(value: unknown): string[] {
   if (!Array.isArray(value)) {
@@ -352,7 +381,15 @@ export function userMsbuildProperties(value: unknown): string[] {
   return value
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim().replace(/^[/-](p|property):/i, '').trim())
-    .filter((item) => item.length > 0);
+    .filter((item) => item.length > 0)
+    .map((item) => {
+      const idx = item.indexOf('=');
+      if (idx <= 0) {
+        return item;
+      }
+      const escaped = item.slice(idx + 1).replace(/[;,"]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+      return `${item.slice(0, idx).trim()}=${escaped}`;
+    });
 }
 
 /** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… [/p:Name=Value…] [/t:…] /m /nologo`.
@@ -370,7 +407,7 @@ export function msbuildBuildArgs(
     manifestPath,
     `/p:Configuration=${configuration}`,
     `/p:Platform=${platform}`,
-    ...properties.map((p) => `/p:${p}`),
+    ...properties.map((p) => (p.startsWith('@') ? p : `/p:${p}`)),
     ...(target ? [`/t:${target}`] : []),
     '/m',
     '/nologo',
@@ -391,7 +428,7 @@ export function targetPathArgs(
     '-getProperty:TargetPath',
     `-p:Configuration=${configuration}`,
     `-p:Platform=${platform}`,
-    ...properties.map((p) => `-p:${p}`),
+    ...properties.map((p) => (p.startsWith('@') ? p : `-p:${p}`)),
   ];
 }
 

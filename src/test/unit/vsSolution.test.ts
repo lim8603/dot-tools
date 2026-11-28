@@ -106,6 +106,10 @@ describe('vsSolution — target names (measured metaproj, ADR-026)', () => {
     }
     assert.equal(solutionTarget(member('Libs\\Restore'), 'build'), 'Libs\\Restore');
   });
+  it('R28-03: any other _-prefixed name is an ordinary solution target', () => {
+    assert.equal(solutionTarget(member('_ReviewApp'), 'build'), '_ReviewApp');
+    assert.equal(solutionTarget(member('_internal'), 'build'), '_internal');
+  });
 });
 
 describe('vsSolution — .sln', () => {
@@ -258,6 +262,26 @@ describe('vsSolution — review regressions (session #026)', () => {
     );
     assert.equal(memberConfig(model.members[0], 'Debug', 'x64')?.build, false);
   });
+  it('R28-04: an attribute name inside another attribute\'s value is not an attribute', () => {
+    const model = parseSolution(
+      [
+        '<Solution>',
+        `  <Project DisplayName="My Path='ghost.vcxproj'" Path="app.vcxproj" />`,
+        `  <Project DisplayName='Other Path="ghost2.vcxproj"' Path='lib.vcxproj' />`,
+        '  <Project Id="x" Path = "spaced.vcxproj"/>',
+        '</Solution>',
+      ].join('\r\n'),
+      'slnx',
+    );
+    assert.deepEqual(
+      model.members.map((m) => [m.path, m.target]),
+      [
+        ['app.vcxproj', 'My Path=_ghost_vcxproj_'],
+        ['lib.vcxproj', 'Other Path="ghost2_vcxproj"'],
+        ['spaced.vcxproj', 'spaced'],
+      ],
+    );
+  });
   it('R26-07: ./ and inner .. resolve the same for classification and lookup; a leading .. stays', () => {
     const model = parseSolution('<Solution><Project Path="./app/./x/../app.vcxproj" /><Project Path="..\\up\\up.vcxproj" /></Solution>', 'slnx');
     assert.deepEqual(model.members.map((m) => m.path), ['app/app.vcxproj', '../up/up.vcxproj']);
@@ -283,7 +307,11 @@ describe('vsSolution — review regressions (session #026)', () => {
       platforms: [...new Set(pairs.map((p) => p.split('|')[1]))],
     });
     assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64'])), { configuration: 'Debug', platform: 'x86' });
-    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64']), 'Release'), { configuration: 'Release', platform: 'x64' });
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64']), { configuration: 'Release' }), { configuration: 'Release', platform: 'x64' });
+    // R28-08: a stored platform constrains the configuration the same way.
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64']), { platform: 'x64' }), { configuration: 'Release', platform: 'x64' });
+    assert.deepEqual(defaultPair(only(['Debug|x86', 'Release|x64']), { platform: 'X86' }), { configuration: 'Debug', platform: 'X86' });
+    assert.equal(defaultPair(only(['Debug|x86']), { platform: 'ARM64' }).configuration, 'Debug', 'unknown platform → any pair');
     assert.deepEqual(defaultPair(only(['Debug|x86', 'Debug|x64'])), { configuration: 'Debug', platform: 'x64' });
     assert.deepEqual(defaultPair(only(['Ship|ARM64', 'Ship|x64'])), { configuration: 'Ship', platform: 'x64' });
     const sln = parseSolution(SLN, 'sln');
