@@ -194,3 +194,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 468, 통합 단일 51 + 1 pending(POSIX 전용), 멀티루트 4.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 270.1 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `VS_INVALID_PROPERTY` · BOM · `renameSync` · `spawnSync` 존재.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 원격 확장 호스트, 경고 토스트 화면, R30-04의 두 프로세스 동시 쓰기(단일 프로세스 단위 테스트와 rename 설계로만 확인).
+
+### EV-029 R30 처리분 재리뷰 (세션 #033, 2026-11-28)
+
+- `72ec5f2..1ee282c`의 R30-01~09와 R26·R28 회귀를 확인했다. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 468건, VS Code 통합 단일 루트 51건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건을 건너뛰었다.
+- MSBuild 18.12.3.55912 추가 실측에서 `@` 단독 줄 차단, BOM 응답 파일의 비BMP 값 보존, 8개 프로세스 동시 생성 성공을 확인했다. 가져온 속성 값의 줄바꿈이 MSBuild 인자 경계를 깨뜨려 경로 평가 중 테스트 타깃을 실행했고, 설정 미리보기에서는 캐시 미스가 동기 평가를 시작했다.
+- 세부 판정과 두 설계 검토는 `members/Seunghyun/workspace/session_logs/session_2026-11-28_033.md`에 기록했다. R32-01~07 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격·네트워크 드라이브, VSIX 재설치는 이번 리뷰의 실측 범위에 포함하지 않았다.
