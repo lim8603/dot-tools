@@ -290,3 +290,12 @@
 - 게시: `feature/ms-024-vs-solution-context` → main fast-forward(`6f55fe8..1fcd3ef`, 29+1 커밋) · 태그 `v1.5.0`(annotated) push · GitHub Release v1.5.0(VSIX 첨부 278,508 bytes) · `npx @vscode/vsce publish --packagePath …` → `DONE Published lim8603.devswitcher-tools v1.5.0`.
 - 게시 직후 `vsce show`는 1.4.0(전파 지연, v1.4.0 때와 같음 — KB #11).
 - 미확인: Human의 회사 레포 실사용, 실제 cppvsdbg, 원격 확장 호스트.
+
+## 그룹 실행 뒤 인계 (EV-030, 2026-11-29) — B R40-04~06, 미게시
+
+- 출처: 재리뷰 #038의 B(v1.4.0부터 있던 동작). Master 결정 #034. ADR-027 「그룹 실행 뒤 인계」 절. 브랜치 `fix/group-hand-off`(main `d0e3a91`에서), 코드 커밋 `3fccded`.
+- 처리: `Invocation.markRunning` · 그룹은 실행 중 프로그램만 건너뜀(R40-04) · 단독 Debug · 그룹 Debug 멤버가 세션 끝까지 잡음, 공용 `debugLaunch.ts`(R40-05) · 그룹 Run 멤버가 Run과 post-build 끝까지 잡음(R40-06).
+- 회귀 통합 `stopDuringPrepare.test.ts` 4건(실제 js-debug 세션 · 실제 태스크): R40-04 Build 중인 프로젝트는 멤버가 바쁨으로 멈추고 Run 중인 프로젝트는 준비 없이 건너뜀 · R40-05 단독 Debug 세션 중 Build 거절 → 세션 끝난 뒤 Build 실행 · R40-05 그룹 Debug 멤버 세션 중 Build 거절 · 「실행 중」 표시 · R40-06 그룹 Run 멤버의 post-build 동안 멤버가 프로젝트를 잡고 Build 거절. 단위: `Invocation.running`.
+- **수정 전 코드(`913c347`의 두 오케스트레이터)로 새 통합 4건 실패 → 수정 후 통과.** R40-06 시험은 처음에 예전 코드에서도 통과했다(post-build 명령의 태스크 잠금이 Build를 막음). 실제 틈(Run 종료 ~ post-build 시작, 명령 사이)을 닫는 것은 멤버의 claim이라, post-build 중 멤버가 잡고 있는지를 확인하도록 고쳐 대조했다.
+- 검증: tsc · eslint · `git diff --check` Pass, unit 484, 통합 단일 85 + 1 pending(POSIX 전용), 멀티루트 4.
+- 미확인: 실제 cppvsdbg 세션, 실제 버튼 클릭, VSIX 재생성 · 게시(미게시 — 재리뷰 뒤 Human 판단).

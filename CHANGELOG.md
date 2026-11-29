@@ -3,6 +3,22 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A project being debugged could be built or cleaned under the debugger.** A debug
+  session — from Debug or from a run group's Debug member — now holds its project until it
+  ends, as a running task already did: another Build, Run, Debug or Clean of that project is
+  turned away meanwhile.
+- **A run group treated a project that was only building as "already running".** A group
+  skips a member as ready only when that project's program runs (a Run or a debug session);
+  a Build, Clean or preparation holding the project stops the group with "busy" instead of
+  letting its dependents start against a service that is not there.
+- **A run-group member's post-build could overlap a new action on the same project.** The
+  member now keeps its project through the run and the post-build after it; a Stop on the
+  project cancels that post-build.
+
 ## [1.5.0] - 2026-11-29
 
 ### Fixed
