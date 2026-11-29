@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import type { AdapterRegistry } from './adapterRegistry';
 import type { StateStore } from './stateStore';
 import type { Invocation } from './invocationGate';
+import { launchDebugSession } from './debugLaunch';
 import type { TaskRunner } from './taskRunner';
 import type { BuildTreeDir, ChipValue, CleanScope, DiagnosticItem, DiagnosticResolution, InvocationConfig, LanguageAdapter, NewProjectTarget, ProjectFile, ProjectInfo, Selection } from './types';
 import type { StatusBarController } from '../ui/statusBar';
@@ -692,6 +693,7 @@ export class Orchestrator {
     if (!invocation) {
       return;
     }
+    let handedOver = false; // the debug session now owns the release (R40-05)
     this.statusBar.markActionBusy('debug');
     this.statusBar.setStopVisible(true); // stoppable from the start; renderActive/debug events recompute
     try {
@@ -746,12 +748,22 @@ export class Orchestrator {
       if (invocation.stopped) {
         return; // Stop pressed while the debugger and the executable were resolved (R34-03)
       }
-      await vscode.debug.startDebugging(project.workspaceFolder, debugConfig);
+      // The session holds the project until it ends, as a running task does (R40-05): no
+      // Build or Clean on the project while it is being debugged, and a run group sees it
+      // as running (skips it as ready).
+      const session = await launchDebugSession(project, debugConfig);
+      if (session) {
+        invocation.markRunning();
+        handedOver = true;
+        void session.done.finally(() => invocation.release());
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       void vscode.window.showErrorMessage(`DevSwitcher: debug failed — ${message}`);
     } finally {
-      invocation.release();
+      if (!handedOver) {
+        invocation.release();
+      }
       await this.renderActive();
     }
   }
@@ -1037,6 +1049,11 @@ export class Orchestrator {
       // nothing was running to terminate — means the main task never starts (R34-03).
       if (invocation.stopped) {
         return;
+      }
+      // The program runs under this action from here: a run group skips the project as
+      // running (R40-04). A Build is not a program — a group meeting it stops as busy.
+      if (action === 'run') {
+        invocation.markRunning();
       }
       // Task built after prepareInvocation so a sync run task (CMake) can read the warm cache.
       const task =

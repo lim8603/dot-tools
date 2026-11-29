@@ -51,6 +51,8 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     });
   };
   let buildMs = 0; // how long a build task runs (R40-02)
+  let runMs = 0; // how long a run task runs (R40-04)
+  let debugMs = 0; // how long the debuggee runs (R40-05)
   let trees: string[] = []; // the build trees Delete Build Tree offers (R40-01)
   const arm = (name: Step | undefined): void => {
     calls.length = 0;
@@ -58,6 +60,8 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     gate = { open: () => {}, waiting: false };
     rmSync(marker, { force: true });
     buildMs = 0;
+    runMs = 0;
+    debugMs = 0;
   };
   const until = async (done: () => boolean): Promise<void> => {
     const end = Date.now() + 10000;
@@ -67,6 +71,8 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     }
   };
   let pre: ProjectInfo; // a project with two pre-build commands (R38-02)
+  let post: ProjectInfo; // a project with a slow post-build command (R40-06)
+  let postBuild: string[];
   let preBuild: string[];
   let events: string; // what the pre-build commands wrote
   const said = (): string[] => (existsSync(events) ? readFileSync(events, 'utf8').split('\n').filter(Boolean) : []);
@@ -79,7 +85,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     const dir = mkdtempSync(join(tmpdir(), 'ds-stop-'));
     marker = join(dir, 'debugged');
     debuggee = join(dir, 'debuggee.js');
-    writeFileSync(debuggee, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x');
+    writeFileSync(debuggee, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x'); setTimeout(() => {}, Number(process.argv[2] || 0));
 `);
     // R38-02: two pre-build commands; the first announces itself, then takes a while.
     events = join(dir, 'events.log');
@@ -92,6 +98,8 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     project = { id: 'fake:svc', name: 'svc', adapterId: 'fake', manifestPath: join(folder.uri.fsPath, 'Cargo.toml'), workspaceFolder: folder };
     pre = { ...project, id: 'fake:pre', name: 'pre' };
     preBuild = [`node "${say}" pre1 1500`, `node "${say}" pre2`];
+    post = { ...project, id: 'fake:post', name: 'post' };
+    postBuild = [`node "${say}" post1 1500`];
     const task = (what: string): vscode.Task => {
       calls.push(what);
       return new vscode.Task(
@@ -101,7 +109,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
         'test',
         // A build can be made to take a while (R40-02). The task type is not a DevSwitcher
         // one, so Stop flags the action without terminating it: the build then succeeds.
-        new vscode.ProcessExecution('node', ['-e', what === 'build' && buildMs > 0 ? `setTimeout(() => {}, ${buildMs})` : '0']),
+        new vscode.ProcessExecution('node', ['-e', `setTimeout(() => {}, ${what === 'build' ? buildMs : runMs})`]),
       );
     };
     const fake: LanguageAdapter = {
@@ -116,7 +124,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       canCreateProject: false,
       optionCatalog: [],
       configCategories: [],
-      listProjects: async () => [project, pre],
+      listProjects: async () => [project, pre, post],
       prepareInvocation: () => step('prepareInvocation'),
       validateAction: async () => {
         await step('validateAction');
@@ -129,7 +137,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
         await step('createDebugConfig');
         // VS Code's built-in js-debug: a debugger that starts runs the debuggee, which
         // writes the marker.
-        return { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee };
+        return { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(debugMs)] };
       },
       resolveExecutable: async () => 'x',
       createProject: () => ({ kind: 'files', files: [] }),
@@ -141,6 +149,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     store = new StateStore(new MemoryMemento());
     await store.setActiveProject('fake:svc');
     await store.setInvocation('fake:pre', 'dev', { preBuild });
+    await store.setInvocation('fake:post', 'dev', { postBuild });
   });
 
   const orchestrator = (): Orchestrator => new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
@@ -351,6 +360,89 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       await settings.update('confirmDeleteBuildTree', savedConfirm, vscode.ConfigurationTarget.Global); // as it was
       rmSync(own, { recursive: true, force: true }); // only the parent this run made
       trees = [];
+    }
+  });
+  // ─── R40-04 · R40-05 · R40-06: what a run group meets after a project has started ───
+
+  type StartMember6 = (id: string, g: RunGroup, t: unknown[], s: AbortSignal, r: (m: string) => void) => Promise<{ ready: Promise<{ started: boolean }> }>;
+  const starter = (groups: GroupOrchestrator): StartMember6 =>
+    (groups as unknown as { startMember: StartMember6 }).startMember.bind(groups);
+
+  // R40-04: a group skipped a project as "ready" whenever any task ran — a Build or a Clean
+  // too, so its dependents went on as if a service were up. Only a running program counts.
+  it('R40-04: a project that is building stops the member as busy; one that is running is skipped as ready', async () => {
+    arm(undefined);
+    buildMs = 1500;
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const build = o.build();
+    await until(() => calls.includes('build'));
+    await assert.rejects(starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {}), /busy/);
+    await build;
+
+    arm(undefined);
+    runMs = 1500;
+    const run = o.run();
+    await until(() => calls.includes('run'));
+    const skipped = await starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+    assert.deepEqual(await skipped.ready, { started: true });
+    assert.deepEqual(calls.filter((c) => c === 'prepareInvocation').length, 1, `the skipped member prepared nothing: ${calls.join(', ')}`);
+    await run;
+  });
+
+  // R40-05: a debug session is not a task, so once it started nothing held the project — a
+  // Build could run under the debugger, for a single Debug and a group Debug member alike.
+  it('R40-05: a single Debug holds the project until its session ends', async () => {
+    arm(undefined);
+    debugMs = 2500;
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    await o.debug();
+    await until(() => debugged());
+    calls.length = 0;
+    await o.build(); // turned away: the session holds the project
+    assert.equal(calls.length, 0, `calls: ${calls.join(', ')}`);
+    await until(() => runner.invocations.current(project.id) === undefined); // the session ended
+    await o.build();
+    assert.ok(calls.includes('build'), `after the session a Build runs: ${calls.join(', ')}`);
+  });
+
+  it('R40-05: a group Debug member holds the project until its session ends', async () => {
+    arm(undefined);
+    debugMs = 2500;
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const group: RunGroup = { id: 'group:g', name: 'g', members: [{ projectId: project.id, dependsOn: [], debug: true }] };
+    await starter(new GroupOrchestrator(registry, store, runner))(project.id, group, [], new AbortController().signal, () => {});
+    await until(() => debugged());
+    calls.length = 0;
+    await o.build();
+    assert.equal(calls.length, 0, `calls: ${calls.join(', ')}`);
+    assert.equal(runner.invocations.current(project.id)?.running, true, 'other groups skip it as running');
+    await until(() => runner.invocations.current(project.id) === undefined);
+  });
+
+  // R40-06: a group Run member's post-build ran after the member had let the project go, so
+  // a new action could start beside it. The member holds the project through its post-build.
+  it('R40-06: a group Run member keeps the project through its post-build', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    await starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {});
+    await until(() => said().includes('post1')); // the run exited; its post-build runs
+    // The member still holds the project — what closes the gaps a task lock leaves: between
+    // the run's exit and the post-build, and between post-build commands. (The command's own
+    // task lock alone would turn the Build below away too; the claim is what is new.)
+    assert.equal(runner.invocations.current(post.id)?.kind, 'group', 'held by the member through its post-build');
+    await store.setActiveProject('fake:post');
+    try {
+      calls.length = 0;
+      await o.build(); // turned away while the post-build runs
+      assert.equal(calls.length, 0, `calls: ${calls.join(', ')}`);
+      await until(() => runner.invocations.current(post.id) === undefined);
+    } finally {
+      await store.setActiveProject('fake:svc');
     }
   });
 });

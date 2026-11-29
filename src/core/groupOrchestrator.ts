@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { describeBuildEventFailure, runBuildEvents, type BuildEventsResult } from './buildEvents';
+import { launchDebugSession } from './debugLaunch';
 import { DevSwitcherError } from './errors';
 import type { Invocation } from './invocationGate';
 import { describeReadiness } from './readiness';
@@ -9,7 +10,7 @@ import { sequenceGroup, type MemberHandle } from './groupSequencer';
 import type { AdapterRegistry } from './adapterRegistry';
 import type { StateStore } from './stateStore';
 import type { TaskRunner } from './taskRunner';
-import type { InvocationConfig, LanguageAdapter, ProjectInfo, ReadinessProbe, RunGroup, Selection, StartedTask, TaskResult } from './types';
+import type { InvocationConfig, LanguageAdapter, ProjectInfo, ReadinessProbe, RunGroup, Selection, StartedTask } from './types';
 
 /**
  * GroupOrchestrator — starts and stops run groups (TASK-037, C-6 / MS-013 / ADR-015).
@@ -275,23 +276,28 @@ export class GroupOrchestrator {
     report: (message: string) => void,
     stoppedMembers?: Set<string>,
   ): Promise<MemberHandle> {
-    // Already running — an individual Run, or another group — so its per-project lock is
-    // held elsewhere. Treat it as ready and don't start or track it: the dependency chain
-    // proceeds and teardown won't stop a task this group didn't launch (skip semantics).
-    if (this.taskRunner.isRunning(projectId)) {
+    // The project's program is already running — an individual Run or Debug, or another
+    // group's member. Treat it as ready and don't start or track it: the dependency chain
+    // proceeds and teardown won't stop what this group didn't launch (ADR-015 skip
+    // semantics). Only a running program counts: a Build, a Clean, a preparation or a
+    // post-build holding the project is not a service to depend on (R40-04 — those used to
+    // be skipped as "ready" too), so the member stops as busy below.
+    if (this.taskRunner.invocations.current(projectId)?.running === true) {
       return { ready: Promise.resolve({ started: true }), terminate: () => {} };
     }
     // One action per project, shared with the single-project commands through the TaskRunner
-    // (R38-03): a member does not prepare a project a Build, Run, Debug or Clean is still
-    // preparing, and a Stop on the project reaches this member's own invocation. Held until
-    // the member's task (or debugger) started — from then the task lock covers it.
+    // (R38-03): a member does not prepare a project another action holds, and a Stop on the
+    // project reaches this member's own invocation. Held until everything the member started
+    // is over — its run task and the post-build after it, or its debug session (R40-05 ·
+    // R40-06); a debug session has no task lock to cover it.
     let invocation: Invocation | undefined;
+    let handedOver = false; // the run task / debug session now owns the release
     try {
       const project = this.registry.project(projectId);
       if (!project) {
         throw new DevSwitcherError('GROUP_MEMBER_MISSING', `${projectId} is not a project in this workspace.`);
       }
-      invocation = this.taskRunner.invocations.claim(projectId, 'group');
+      invocation = this.taskRunner.isRunning(projectId) ? undefined : this.taskRunner.invocations.claim(projectId, 'group');
       if (!invocation) {
         throw new DevSwitcherError('GROUP_MEMBER_BUSY', `${project.name} is busy with another action — wait for it, or stop it, and start the group again.`);
       }
@@ -390,18 +396,26 @@ export class GroupOrchestrator {
         ? await this.startDebugMember(project, adapter, selection, config, goOn)
         : await this.taskRunner.start(adapter.createRunTask(project, selection, config), projectId);
       tracked.push(startedTask);
-      // A run member's post-build runs after it exits successfully, as an individual Run's.
-      if (!launchDebug && (config.postBuild ?? []).length > 0) {
-        void startedTask.done.then(async (result) => {
-          if (!result.succeeded) {
-            return;
+      // From here the member's program runs: other groups skip it as ready (R40-04), and the
+      // member keeps the project until the program — and a run member's post-build after it
+      // — is over (R40-05 · R40-06), so nothing else starts on the project in between.
+      own.markRunning();
+      handedOver = true;
+      void (async () => {
+        try {
+          const result = await startedTask.done;
+          // A run member's post-build runs after it exits successfully, as an individual
+          // Run's — still under the member's claim, so no new action interleaves with it.
+          if (!launchDebug && result.succeeded && (config.postBuild ?? []).length > 0) {
+            const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', () => own.stopped);
+            if (!post.ok && post.cancelled !== true) {
+              void vscode.window.showErrorMessage(`DevSwitcher: ${project.name}: ${describeBuildEventFailure('post', post)}`);
+            }
           }
-          const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post');
-          if (!post.ok && post.cancelled !== true) {
-            void vscode.window.showErrorMessage(`DevSwitcher: ${project.name}: ${describeBuildEventFailure('post', post)}`);
-          }
-        });
-      }
+        } finally {
+          own.release();
+        }
+      })();
       // Prune when the member exits on its own (crash / one-shot) so `running` reflects reality.
       void startedTask.done.then(() => this.prune(group.id, tracked, startedTask));
 
@@ -422,18 +436,15 @@ export class GroupOrchestrator {
       }
       throw error;
     } finally {
-      invocation?.release();
+      if (!handedOver) {
+        invocation?.release();
+      }
     }
   }
 
-  /**
-   * Launch a member under the debugger (MS-021 / ADR-020) and wrap the session in the
-   * same StartedTask shape a run member gets, so tracking / pruning / teardown are
-   * uniform: `ready` resolves once VS Code reports the session started, `done` when the
-   * session terminates, and `terminate` stops the session (group teardown). The session
-   * is matched by its config name (`Debug <project>` — every adapter's naming), captured
-   * from onDidStartDebugSession because startDebugging itself returns only a boolean.
-   */
+  /** Launch a member under the debugger (MS-021 / ADR-020) — the shared launcher, so the
+   *  session has the StartedTask shape a run member's task has (tracking, pruning,
+   *  teardown) and its end releases the member's claim (R40-05). */
   private async startDebugMember(
     project: ProjectInfo,
     adapter: LanguageAdapter,
@@ -443,42 +454,11 @@ export class GroupOrchestrator {
   ): Promise<StartedTask> {
     const debugConfig = await adapter.createDebugConfig(project, selection, config);
     goOn(); // cancelled while the debugger and the executable were resolved (R36-04)
-    let session: vscode.DebugSession | undefined;
-    let finishDone: () => void = () => {};
-    const done = new Promise<TaskResult>((resolve) => {
-      finishDone = () => resolve({ exitCode: undefined, succeeded: true });
-    });
-    const startSub = vscode.debug.onDidStartDebugSession((s) => {
-      if (s.name === debugConfig.name && !session) {
-        session = s;
-        startSub.dispose();
-      }
-    });
-    const endSub = vscode.debug.onDidTerminateDebugSession((s) => {
-      if (session ? s.id === session.id : s.name === debugConfig.name) {
-        startSub.dispose();
-        endSub.dispose();
-        finishDone();
-      }
-    });
-    const started = await vscode.debug.startDebugging(project.workspaceFolder, debugConfig);
-    if (!started) {
-      startSub.dispose();
-      endSub.dispose();
+    const launched = await launchDebugSession(project, debugConfig);
+    if (!launched) {
       throw new DevSwitcherError('GROUP_MEMBER_DEBUG_FAILED', `debugger failed to start for ${project.name}.`);
     }
-    return {
-      lockKey: project.id,
-      ready: Promise.resolve({ started: true }),
-      done,
-      terminate: () => {
-        // No captured session (name mismatch — shouldn't happen) → nothing safe to stop:
-        // stopDebugging(undefined) would kill EVERY session, including ones we don't own.
-        if (session) {
-          void vscode.debug.stopDebugging(session);
-        }
-      },
-    };
+    return launched;
   }
 
   /**

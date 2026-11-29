@@ -23,6 +23,18 @@ describe('InvocationGate', () => {
     assert.equal(second.stopped, false);
   });
 
+  // R40-04: only an action whose program runs (a Run task, a debug session) is "running" —
+  // what a run group may skip as ready; a Build or a Clean holding the project is not.
+  it('an action is running only once it says so', () => {
+    const gate = new InvocationGate();
+    const build = gate.claim('p', 'build')!;
+    assert.equal(build.running, false);
+    build.release();
+    const run = gate.claim('p', 'run')!;
+    run.markRunning();
+    assert.equal(gate.current('p')?.running, true);
+  });
+
   it('a late release of a finished action never frees the project from the one holding it now', () => {
     const gate = new InvocationGate();
     const first = gate.claim('p', 'run')!;

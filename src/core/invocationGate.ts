@@ -14,6 +14,7 @@
  */
 export class Invocation {
   private stoppedFlag = false;
+  private runningFlag = false;
   private released = false;
 
   constructor(
@@ -31,7 +32,22 @@ export class Invocation {
     this.stoppedFlag = true;
   }
 
-  /** The action is over (or handed over to its running task). Idempotent. */
+  /**
+   * The project's program is running under this action — a Run task or a debug session. A
+   * run group treats such a project as already running and skips it (ADR-015's skip
+   * semantics); anything else holding the project — a Build, a Clean, a preparation, a
+   * post-build — makes the member wait for nobody and stop as busy (R40-04).
+   */
+  get running(): boolean {
+    return this.runningFlag;
+  }
+
+  markRunning(): void {
+    this.runningFlag = true;
+  }
+
+  /** The action is over — everything it started (task, debug session, post-build) has
+   *  ended (R40-05 · R40-06). Idempotent. */
   release(): void {
     if (!this.released) {
       this.released = true;
