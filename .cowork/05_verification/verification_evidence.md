@@ -225,3 +225,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 477, 통합 단일 60 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `4487c58`.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 270.75 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 원격 확장 호스트, 토스트 화면, 실제 Stop 버튼 · 그룹 취소 버튼 클릭(코어 메서드 호출로만 확인), 응답 파일 경로 자체에 유니코드 공백이 있는 임시 폴더(ADR-026 남는 경계).
+
+### EV-029 R34 처리분 재리뷰 (세션 #036, 2026-11-29)
+
+- `8f70698..4487c58` 소스와 후속 문서 `4a81357` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 477건, 실제 VS Code 통합 단일 루트 60건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
+- Windows MSBuild 18.12.3.55912에서 유니코드 타깃과 일반 속성값 전달을 확인했다. 같은 응답 파일 경로를 두 번 넣으면 MSB1013, NBSP가 든 응답 파일 경로는 MSB1022를 재현했다. 평가 중 무효화 뒤 Run과 코어 Stop·취소 경계도 추가 확인했다.
+- R34 항목별 판정, R26·R28·R30·R32 회귀와 네 가지 설계 판단은 `members/Seunghyun/workspace/session_logs/session_2026-11-29_036.md`에 기록했다. R36-01~06 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격 호스트, GUI 클릭·토스트 화면과 VSIX 재설치는 이번 검증에서 실행하지 않았다.
