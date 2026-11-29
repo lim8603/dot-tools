@@ -256,3 +256,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 483, 통합 단일 78 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `3ad9a97`.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 271.55 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg, 원격 확장 호스트, 토스트 화면, 실제 버튼 클릭, Clean과 Run이 겹치는 경우의 통합 시험(Clean은 선택 창이 있어 코어 단위 · 코드로만 확인), pre-build 마지막 명령 성공 순간의 Stop(코드 경로만).
+
+### EV-029 R38 처리분과 ADR-027 재리뷰 (세션 #038, 2026-11-29)
+
+- `f2f4950..3ad9a97` 소스와 문서 `9da5138` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 483건, 실제 VS Code 통합 단일 루트 78건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
+- 실제 MSBuild 통합에서 일반 공백 및 혼합 NBSP TMP의 Build·Run 경로·Clean 통과. 코어 프로브에서 마지막 pre-build 성공과 Stop이 겹쳐 Build가 차단되고, 이미 프로젝트를 잡은 Run 때문에 Clean 태스크가 시작되지 않는 것을 확인했다.
+- A R40-01~03은 새 취소 계약의 잔여 경계다. B R40-04~06은 `v1.4.0`의 동일 경로를 확인한 이월 후보다. 상세 `members/Seunghyun/workspace/session_logs/session_2026-11-29_038.md`. 회사 솔루션 · 실제 cppvsdbg · 원격 호스트 · GUI 버튼과 토스트 화면 · VSIX 재설치는 이번에 실행하지 않았다.
