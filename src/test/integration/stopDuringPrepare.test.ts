@@ -314,12 +314,16 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   // the next directory, then reported success.
   it('R40-01: Stop while one build tree is deleted — the next one is kept', async () => {
     arm(undefined);
+    // A parent of this run's own, fresh each time, so the deletion can only ever reach what
+    // this test made — never a folder of the same name already in the fixture (R42-01).
     const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
-    trees = [join(root, '.ds-r40-tree-1'), join(root, '.ds-r40-tree-2')];
+    const own = mkdtempSync(join(root, '.ds-r40-'));
+    trees = [join(own, 'tree-1'), join(own, 'tree-2')];
     for (const tree of trees) {
-      mkdirSync(tree, { recursive: true });
+      mkdirSync(tree); // not recursive: a tree that already exists is an error, not reused
     }
     const settings = vscode.workspace.getConfiguration('devSwitcher');
+    const savedConfirm = settings.inspect<boolean>('confirmDeleteBuildTree')?.globalValue;
     await settings.update('confirmDeleteBuildTree', false, vscode.ConfigurationTarget.Global);
     let deleteGate: () => void = () => {};
     const deleting: string[] = [];
@@ -344,10 +348,8 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       assert.equal(existsSync(trees[0]), false);
       assert.equal(existsSync(trees[1]), true, 'the second tree was kept');
     } finally {
-      await settings.update('confirmDeleteBuildTree', undefined, vscode.ConfigurationTarget.Global);
-      for (const tree of trees) {
-        rmSync(tree, { recursive: true, force: true });
-      }
+      await settings.update('confirmDeleteBuildTree', savedConfirm, vscode.ConfigurationTarget.Global); // as it was
+      rmSync(own, { recursive: true, force: true }); // only the parent this run made
       trees = [];
     }
   });
