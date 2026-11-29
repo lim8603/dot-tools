@@ -16,18 +16,18 @@
 | 팀 규모 | 1인 |
 | 협업 모드 | Active(Task 할당 완료) |
 | 협업 실행 모드 | solo |
-| 현재 Phase | **Evolve** — v1.4.0 Marketplace·GitHub Release 게시 완료(2026-11-19, #024) |
+| 현재 Phase | **Evolve** — v1.5.0 Marketplace·GitHub Release 게시 완료(2026-11-29, #034) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
-| 활성 Milestone | **MS-024** VS 솔루션 멤버를 솔루션 문맥에서 빌드(v1.5.0) — **Review**, A R40-01~03 재리뷰 완료(#039, `c3ab59a`) · 테스트 격리 R42-01 처리(`913c347`) · **게시 판단 대기(Human)** · B R40-04~06은 다음 세션 |
-| 활성 Task | TASK-074~077 Done · **TASK-078 Review**(#039 재리뷰 완료 · 게시 판단 대기) |
-| 상태 | Yellow |
+| 활성 Milestone | 없음 — **MS-024 Done**(v1.5.0 게시, 2026-11-29). 다음 후보: 그룹 실행 뒤 인계(B R40-04~06, 이월 백로그) |
+| 활성 Task | TASK-074~078 Done(MS-024). 다음 세션: 그룹 실행 뒤 인계 Task 신설(Human 확인) |
+| 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
 | 마지막 갱신일 | 2026-11-29 |
 | 마지막 갱신자 | AI |
 | 참조 세션 로그 | session_2026-11-29_039.md |
-| 최신 배포 | **v1.4.0 Marketplace·GitHub Release 완료**(2026-11-19). **v1.5.0 패키징 완료 · 미게시**(`release/devswitcher-tools-1.5.0.vsix` 271.69 KB, #034 R40 재생성, 브랜치 `feature/ms-024-vs-solution-context`, EV-029) |
+| 최신 배포 | **v1.5.0 Marketplace·GitHub Release 완료**(2026-11-29): main `1fcd3ef` · 태그 `v1.5.0` · GitHub Release(`devswitcher-tools-1.5.0.vsix` 278,508 bytes) · Marketplace `vsce publish` DONE(갤러리 반영은 전파 지연 확인 중, EV-029). 이전 v1.4.0(2026-11-19) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
 - `팀 구성`: `1인` / `확정팀` / `사전배분`
@@ -41,6 +41,8 @@
 - `참조 세션 로그`: 최신 `session_YYYY-MM-DD_NNN.md`
 
 ### 한 줄 상태
+
+- **세션 #034 (2026-11-29): v1.5.0 게시 완료 · MS-024 Done.** 리뷰 일곱 번(#026 ~ #039)을 거쳐 게시를 막는 지적 없음 → Master 「게시하자」. CHANGELOG · 릴리즈노트 날짜 2026-11-29와 ADR-027 사용자 동작(Stop · 프로젝트당 동작 하나 · 유니코드 공백) 추가 → VSIX 재생성(271.98 KB) · 격리 설치 → main FF `1fcd3ef` · 태그 `v1.5.0` push · GitHub Release · `vsce publish` DONE. 남은 것: Human 회사 레포 확인, B R40-04~06(다음 세션).
 
 - **세션 #034 (2026-11-29, 끝): 테스트 격리 R42-01 처리 — 게시 판단 대기.** #039 재리뷰에서 R40-01~03 해소 · 게시를 막는 런타임 지적 없음. R42-01(삭제 시험의 고정 경로 재사용)은 실행마다 새 상위 폴더로 고쳤다(시험 코드만, `913c347`). unit 483 · 통합 단일 81 · 멀티루트 4. 다음: v1.5.0 게시 여부(Human), B R40-04~06(다음 세션).
 - **세션 #039 (2026-11-29): MS-024 R40 A 재리뷰 완료.** `3ad9a97..c3ab59a`와 문서 `7cb66c0`에서 R40-01~03 해소를 확인했다. 새 런타임 지적 없음. A R42-01(낮음)은 삭제 통합 테스트 고정 경로의 격리 문제다. B R40-04~06은 다음 세션 유지. 단위 483 · 통합 단일 81(1건 건너뜀) · 멀티루트 4. 상세 #039 로그.
@@ -69,8 +71,8 @@
 
 ### 현재 작업 스트림
 
-- **MS-024**(INT-003, ADR-026): 구현 · 검증 · 문서 · VSIX 완료(EV-029). A R40-01~03 재리뷰 완료(#039, `c3ab59a`). 테스트 격리 R42-01은 처리(`913c347`). 게시 판단(Human 확인)이 남았다. B R40-04~06은 다음 세션(이월 백로그).
-- 브랜치 `feature/ms-024-vs-solution-context`: 계획 `7053e9d` · 구현 `6a2b00c` · 릴리즈 문서 커밋. main 미병합 · 미푸시.
+- **MS-024 Done**(INT-003, ADR-026 · ADR-027): v1.5.0 Marketplace · GitHub Release 게시(2026-11-29, #034): main FF `1fcd3ef` · 태그 `v1.5.0` · Release VSIX 278,508 bytes · `vsce publish` DONE. Human의 회사 레포 확인만 남음.
+- 브랜치 `feature/ms-024-vs-solution-context`는 main에 FF 병합됨(`1fcd3ef`). 원격 브랜치는 만들지 않았다.
 
 ---
 
@@ -91,9 +93,9 @@
 
 ## 다음 시작점
 
-1. **MS-024 게시 판단** — #039에서 R40-01~03 해소를 확인했다. 테스트 격리 R42-01은 처리했다(`913c347`, 시험 코드만). 게시 여부는 Human이 결정한다. 게시 절차: main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `vsce publish`.
+1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
 2. **그룹 실행 뒤 인계 B R40-04~06**(Master 결정: 다음 세션) — 이월 백로그 「그룹 실행 뒤 인계」 항목. ADR-015 · ADR-027 범위 결정부터.
-2. 보완 검증 후 v1.5.0 게시(Human 확인): main FF → `v1.5.0` 태그 push → GitHub Release(`release/devswitcher-tools-1.5.0.vsix`) → `vsce publish`. 그 뒤 Human이 회사 레포에서 제보 프로젝트 빌드 확인.
+3. (완료) v1.5.0 게시 — #034.
 3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -302,7 +304,7 @@
 | Milestone | MS-018 | Run Group 준비 감지 (v0.8.0) | Done | **v0.8.0 배포(세션 #014, ADR-018).** 아래 원래 계획 문구는 기록용 — D-21 4단계(v1.0.0 마지막 기능). TASK-039 승격(포트/헬스체크) |
 | Milestone | MS-019 | 원격 디버그 타깃 (INT-002) | Deferred | **INT-002 소속(D-22)·v1.0.0 이후** — v1.1.0 후보. 로컬 빌드+원격 실행/어태치. 착수 시 ADR |
 | Milestone | MS-020 | 크로스 컴파일 (도커) (INT-002) | Deferred | **INT-002 소속(D-22)·v1.0.0 이후** — v1.2.0 후보. 아키텍처 칩 확장·도커 타깃 빌드. 착수 시 ADR |
-| Milestone | MS-024 | VS 솔루션 멤버를 솔루션 문맥에서 빌드 (v1.5.0) | Review | INT-003 · ADR-026 · ADR-027 · TASK-074~078. A R40-01~03 재리뷰 완료(#039, `c3ab59a`) · R42-01 테스트 격리 후속 · B는 다음 세션 |
+| Milestone | MS-024 | VS 솔루션 멤버를 솔루션 문맥에서 빌드 (v1.5.0) | Done | INT-003 · ADR-026 · ADR-027 · TASK-074~078. v1.5.0 게시 2026-11-29(#034) |
 | Release | v0.1.0 | `devswitcher-tools-0.1.0.vsix` | Superseded | 최초 개인 릴리즈 |
 | Release | v0.2.0 | `devswitcher-tools-0.2.0.vsix` | Superseded | F20 마법사 + features/untrusted 수정 |
 | Release | v0.7.0 | `devswitcher-tools-0.7.0.vsix` | Done | **키보드 단축키(MS-017)** — Ctrl+Alt+B/R/S/D/P/G/, 기본 키·General 탭 딥링크·`devSwitcher.stop`(태스크+디버그세션)·상태바 Stop 버튼. 13파일 241.55KB. 설치 스모크(`@0.7.0`). F5 통과·unit 235·통합 16커맨드. main FF·`v0.7.0` 태그·origin push·브랜치 삭제 |

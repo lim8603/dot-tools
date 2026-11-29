@@ -282,3 +282,11 @@
 - R40-01 삭제 통합 시험이 fixture 워크스페이스의 고정 이름 `.ds-r40-tree-1/2`를 재귀 `mkdir`로 재사용해, 같은 이름의 기존 폴더를 지울 수 있었다. 이제 실행마다 `mkdtemp`로 새 상위 폴더를 만들고, 그 안에 트리를 재귀 없이 만들며(이미 있으면 오류), 정리도 그 상위 폴더만 지운다. 전역 설정 `confirmDeleteBuildTree`는 바꾸기 전 값으로 되돌린다.
 - 시험 코드만 바뀌었다(제품 코드 · VSIX 변경 없음, `release/devswitcher-tools-1.5.0.vsix` 271.69 KB는 `c3ab59a` 그대로).
 - 검증: tsc · eslint Pass, unit 483, 통합 단일 81 + 1 pending, 멀티루트 4. 시험 뒤 fixture에 남은 폴더 없음. 커밋 `913c347`.
+
+### EV-029 게시 — v1.5.0 (세션 #034, 2026-11-29)
+
+- Master 「게시하자」. 게시 전: CHANGELOG · 릴리즈노트의 v1.5.0 날짜를 2026-11-29로, ADR-027의 사용자 동작(Stop이 준비 단계도 멈춤 · 프로젝트당 동작 하나 · VS 유니코드 공백 경로)을 항목으로 추가(`1fcd3ef`). 코드 변경 없음 — 시험 결과는 `913c347` 그대로(unit 483 · 통합 단일 81 + 1 pending · 멀티루트 4).
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 15 files, 271.98 KB(278,508 bytes). 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. VSIX 안 CHANGELOG에 날짜와 새 항목 확인.
+- 게시: `feature/ms-024-vs-solution-context` → main fast-forward(`6f55fe8..1fcd3ef`, 29+1 커밋) · 태그 `v1.5.0`(annotated) push · GitHub Release v1.5.0(VSIX 첨부 278,508 bytes) · `npx @vscode/vsce publish --packagePath …` → `DONE Published lim8603.devswitcher-tools v1.5.0`.
+- 게시 직후 `vsce show`는 1.4.0(전파 지연, v1.4.0 때와 같음 — KB #11).
+- 미확인: Human의 회사 레포 실사용, 실제 cppvsdbg, 원격 확장 호스트.
