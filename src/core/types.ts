@@ -260,6 +260,9 @@ export interface StartedTask {
    *  yet ended. Read synchronously from the task's own events, so it turns false in the very
    *  event that ends it — `done`'s reactions come a tick later (R44-02). */
   isRunning(): boolean;
+  /** A debug session that started but cannot be told to be this launch's (R48-01): nothing
+   *  holds the project for it, Stop cannot reach it, and `done` resolves at once. */
+  readonly untracked?: boolean;
   /** Stop the running task (teardown). */
   terminate(): void;
 }

@@ -76,6 +76,9 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   };
   let pre: ProjectInfo; // a project with two pre-build commands (R38-02)
   let post: ProjectInfo; // a project with a slow post-build command (R40-06)
+  let mirror: ProjectInfo; // a project called `mirror` …
+  let twin: ProjectInfo; // … and another of that name, scanned after it (R48-04)
+  let svc2: ProjectInfo; // a project whose real name is `svc 2` (R48-01)
   let postBuild: string[];
   let preBuild: string[];
   let events: string; // what the pre-build commands wrote
@@ -103,6 +106,9 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     pre = { ...project, id: 'fake:pre', name: 'pre' };
     preBuild = [`node "${say}" pre1 1500`, `node "${say}" pre2`];
     post = { ...project, id: 'fake:post', name: 'post' };
+    mirror = { ...project, id: 'fake:mirror', name: 'mirror' };
+    twin = { ...project, id: 'fake:twin', name: 'mirror' };
+    svc2 = { ...project, id: 'fake:svc2', name: 'svc 2' };
     postBuild = [`node "${say}" post1 1500`];
     const task = (what: string): vscode.Task => {
       calls.push(what);
@@ -128,7 +134,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       canCreateProject: false,
       optionCatalog: [],
       configCategories: [],
-      listProjects: async () => [project, pre, post],
+      listProjects: async () => [project, pre, post, mirror, twin, svc2],
       prepareInvocation: () => step('prepareInvocation'),
       validateAction: async () => {
         await step('validateAction');
@@ -569,30 +575,54 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       assert.ok(launched, 'the debugger started');
       await launched.done; // at once: told the user it cannot be tracked, held nothing
       assert.equal(launched.isRunning(), false);
+      assert.equal(launched.untracked, true, 'says it is untracked (R48-01)');
       await until(() => vscode.debug.activeDebugSession === undefined); // let it finish
     } finally {
       provider.dispose();
     }
   });
 
-  it('R46-01: tag dropped, two launches of one name — each ends with its own session', async () => {
+  // R46-01 → R48-01: a second launch of a name already running gets VS Code's numbered name
+  // (`Debug svc 2`). A number is no proof — it may be another project's real name — so the
+  // second launch is untracked: it never takes the first one's session or its child.
+  it('R48-01: tag dropped, a second launch of a running name — untracked, the first keeps its own', async () => {
     arm(undefined);
     const provider = dropTag();
     try {
       const config = (ms: number): vscode.DebugConfiguration => ({ type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(ms)] });
-      // The second session runs as `Debug svc 2`: VS Code numbers a name already running.
-      const short = await launchDebugSession(project, config(300));
-      const long = await launchDebugSession(pre, config(4000));
+      const first = await launchDebugSession(project, config(3000));
+      const second = await launchDebugSession(pre, config(300));
+      assert.ok(first && second, 'both debuggers started');
+      assert.notEqual(first.untracked, true, 'the first is tracked');
+      assert.equal(second.untracked, true, 'the numbered session is not taken by name');
+      await new Promise((r) => setTimeout(r, 800)); // the second debuggee has ended by now
+      assert.equal(first.isRunning(), true, 'the first launch still has its own session');
+      await first.done;
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  // R48-01: two launches of one name waiting at once — whichever session starts first could
+  // be either's, so neither takes one by name.
+  it('R48-01: tag dropped, two launches of one name waiting together — neither holds the other\'s session', async () => {
+    arm(undefined);
+    const provider = dropTag();
+    try {
+      // A launch settles once its own session has started, so the one still waiting after the
+      // other settled may take a later session of the name — that one is its own. What must
+      // never happen is a launch holding the other's session: a short and a long debuggee
+      // tell them apart.
+      const config = (ms: number): vscode.DebugConfiguration => ({ type: 'node', request: 'launch', name: 'Debug together', program: debuggee, args: [String(ms)] });
+      const [short, long] = await Promise.all([launchDebugSession(project, config(300)), launchDebugSession(pre, config(4000))]);
       assert.ok(short && long, 'both debuggers started');
-      let longEnded = false;
-      void long.done.then(() => {
-        longEnded = true;
-      });
-      await short.done;
-      await new Promise((r) => setTimeout(r, 500));
-      assert.equal(longEnded, false, 'the long session was not taken by the short launch');
-      assert.equal(long.isRunning(), true);
-      await long.done;
+      assert.ok(short.untracked === true || long.untracked === true, 'the first session to start is nobody\'s by name');
+      await new Promise((r) => setTimeout(r, 2000)); // the short debuggee has ended
+      assert.equal(short.isRunning(), false, 'the short launch holds no session past its debuggee');
+      if (long.untracked !== true) {
+        assert.equal(long.isRunning(), true, 'the long launch holds its own session');
+      }
+      await new Promise((r) => setTimeout(r, 2500)); // let the long debuggee finish
     } finally {
       provider.dispose();
     }
@@ -702,6 +732,157 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       server.close();
       first.terminate();
       await until(() => runner.invocations.current(project.id) === undefined);
+    }
+  });
+
+  // ─── #044: R48-01 · R48-02 · R48-03 · R48-04 ───
+
+  // R48-01: with `Debug alpha` waiting for its session, the session of another project's real
+  // `Debug alpha 2` was taken by the first as its numbered name — and its Stop ended the other.
+  it('R48-01: tag dropped — a waiting launch does not take another project\'s session of a numbered-looking name', async () => {
+    arm(undefined);
+    let hold: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      hold = resolve;
+    });
+    const provider = vscode.debug.registerDebugConfigurationProvider('node', {
+      resolveDebugConfiguration: async (_folder, config) => {
+        const rest: Record<string, unknown> = { ...config };
+        delete rest.__devSwitcherLaunch;
+        if (config.name === 'Debug alpha') {
+          await held; // `svc` waits for its session while `svc 2` starts
+        }
+        return rest as vscode.DebugConfiguration;
+      },
+    });
+    try {
+      const svcLaunch = launchDebugSession(project, { type: 'node', request: 'launch', name: 'Debug alpha', program: debuggee, args: ['20000'] });
+      const other = await launchDebugSession(svc2, { type: 'node', request: 'launch', name: 'Debug alpha 2', program: debuggee, args: ['20000'] });
+      hold();
+      const svc = await svcLaunch;
+      assert.ok(svc && other, 'both debuggers started');
+      assert.equal(other.isRunning(), true, '`svc 2` has its own session');
+      assert.equal(svc.isRunning(), true, '`svc` has its own session');
+      svc.terminate();
+      await svc.done;
+      await new Promise((r) => setTimeout(r, 500));
+      assert.equal(other.isRunning(), true, '`svc`\'s Stop did not end `svc 2`');
+      other.terminate();
+      await other.done;
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  // R48-01, the group's side: an untracked member was reported as run and left the group
+  // without a word. The group now names it as untracked.
+  it('R48-01: an untracked debug member is reported as untracked, not tracked as run', async () => {
+    arm(undefined);
+    debugMs = 1500;
+    const provider = dropTag('renamed by a provider');
+    try {
+      const runner = new TaskRunner();
+      const group: RunGroup = { id: 'group:g', name: 'g', members: [{ projectId: project.id, dependsOn: [], debug: true }] };
+      const tracked: unknown[] = [];
+      const untracked = new Set<string>();
+      const member = await (new GroupOrchestrator(registry, store, runner) as unknown as {
+        startMember(id: string, g: RunGroup, t: unknown[], s: AbortSignal, r: (m: string) => void, stopped?: Set<string>, untracked?: Set<string>): Promise<{ ready: Promise<{ started: boolean }> }>;
+      }).startMember(project.id, group, tracked, new AbortController().signal, () => {}, new Set(), untracked);
+      assert.deepEqual(await member.ready, { started: true });
+      assert.deepEqual([...untracked], [project.id]);
+      assert.equal(tracked.length, 0, 'nothing the group could stop');
+      await new Promise((r) => setTimeout(r, 2000)); // let the debuggee finish
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  // R48-02: a group's teardown reached its old member's handle after that member was over and
+  // a single Run of the project had started its own post-build — and ended that post-build.
+  it('R48-02: an old member\'s teardown leaves a later Run\'s post-build alone', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    runMs = 100;
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const old = (await starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {})) as unknown as {
+      terminate(): void;
+    };
+    await until(() => said().filter((s) => s === 'post1').length === 1);
+    await until(() => runner.invocations.current(post.id) === undefined); // the member is over
+    await store.setActiveProject('fake:post');
+    try {
+      const run = o.run();
+      await until(() => said().filter((s) => s === 'post1').length === 2); // the Run's post-build
+      const at = Date.now();
+      old.terminate(); // the old group tears down
+      await run;
+      assert.ok(Date.now() - at > 1000, `the Run's post-build ran its course (${Date.now() - at} ms)`);
+    } finally {
+      await store.setActiveProject('fake:svc');
+    }
+  });
+
+  // R48-03: a shared member ended while a second group waited on the first group's probe; the
+  // probe then passed late and both groups took the gone member as ready.
+  it('R48-03: a member that ends during its probe is not ready — for its group or one that skips it', async () => {
+    arm(undefined);
+    runMs = 1200;
+    const probe = net.createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address() as net.AddressInfo;
+    await new Promise((resolve) => probe.close(resolve));
+    const gated = (id: string): RunGroup => ({
+      id,
+      name: id,
+      members: [{ projectId: project.id, dependsOn: [], readiness: { kind: 'port', port, timeoutMs: 15000 } }],
+    });
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const first = await starter(groups)(project.id, gated('group:a'), [], new AbortController().signal, () => {});
+    await until(() => runner.invocations.current(project.id)?.running === true);
+    const skipped = await starter(groups)(project.id, gated('group:b'), [], new AbortController().signal, () => {});
+    await until(() => runner.invocations.current(project.id) === undefined); // the member exited
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve)); // a probe would pass now
+    try {
+      const at = Date.now();
+      assert.deepEqual(await first.ready, { started: false }, 'its own group');
+      assert.deepEqual(await skipped.ready, { started: false }, 'the group that skipped it');
+      assert.ok(Date.now() - at < 5000, 'the probe stopped with the member, not at its 15 s timeout');
+    } finally {
+      server.close();
+    }
+  });
+
+  // R48-04 (v1.5.0 too): two projects called `mirror` in different folders; the second's
+  // Debug session lost its tag. Stop's session list named it after the first project scanned
+  // — the twin's Stop did nothing, and the first `mirror`'s Stop ended the twin's session.
+  it('R48-04: tag dropped — Stop reaches the session of the project that launched it, not a same-named one', async () => {
+    arm(undefined);
+    const provider = dropTag();
+    const o = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+    // As extension.ts wires it: Stop's list hears of a session before the launcher does.
+    const subs = [
+      vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
+      vscode.debug.onDidTerminateDebugSession((s) => o.noteDebugSessionEnded(s)),
+    ];
+    try {
+      const launched = await launchDebugSession(twin, { type: 'node', request: 'launch', name: 'Debug mirror', program: debuggee, args: ['20000'] });
+      assert.ok(launched && launched.untracked !== true, 'found by its name');
+      await store.setActiveProject('fake:mirror'); // the same-named project, not the twin
+      await o.stop();
+      await new Promise((r) => setTimeout(r, 800));
+      assert.equal(launched.isRunning(), true, 'the first `mirror`\'s Stop left the twin\'s session alone');
+      await store.setActiveProject('fake:twin');
+      await o.stop();
+      await launched.done;
+    } finally {
+      await store.setActiveProject('fake:svc');
+      for (const sub of subs) {
+        sub.dispose();
+      }
+      provider.dispose();
     }
   });
 });

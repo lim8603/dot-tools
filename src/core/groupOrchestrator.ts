@@ -32,7 +32,7 @@ export class GroupOrchestrator {
   /** projectId -> the readiness of the member a group started for it (its spawn, then its
    *  port/HTTP gate), while that member runs — another group that skips the project waits
    *  for it (R46-02). */
-  private readonly readiness = new Map<string, Promise<{ started: boolean }>>();
+  private readonly readiness = new Map<string, { owner: Invocation; ready: Promise<{ started: boolean }> }>();
 
   /** Notified when a group starts/stops (or a member exits), so the UI can re-render (TASK-038). */
   private onChange: () => void = () => {};
@@ -192,6 +192,7 @@ export class GroupOrchestrator {
     // sequencer and each member's readiness probe.
     const controller = new AbortController();
     const stoppedMembers = new Set<string>(); // members the user stopped (R40-03)
+    const untrackedMembers = new Set<string>(); // debug members whose session is not known (R48-01)
     const outcome = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -203,7 +204,7 @@ export class GroupOrchestrator {
         const report = (message: string): void => progress.report({ message });
         return sequenceGroup(
           plan.layers,
-          (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers),
+          (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers),
           controller.signal,
         );
       },
@@ -235,19 +236,28 @@ export class GroupOrchestrator {
       return;
     }
 
+    // A member whose debug session cannot be told apart started, but is neither over nor
+    // stoppable by the group — the group's result says so, not only "ran" (R48-01).
+    const untrackedNames = [...untrackedMembers].map((id) => `"${this.registry.project(id)?.name ?? id}"`);
+    const say = (message: string): void => {
+      if (untrackedNames.length > 0) {
+        void vscode.window.showWarningMessage(
+          `${message}; ${untrackedNames.join(', ')} could not be tracked — Stop Group cannot stop its debug session.`,
+        );
+      } else {
+        void vscode.window.showInformationMessage(`${message}.`);
+      }
+    };
+
     if (tracked.length === 0) {
       // Every member exited as soon as it started (all one-shot) — nothing left running.
       this.running.delete(groupId);
       this.onChange();
-      void vscode.window.showInformationMessage(
-        `DevSwitcher: run group "${group.name}" ran ${outcome.started.length} member(s).`,
-      );
+      say(`DevSwitcher: run group "${group.name}" ran ${outcome.started.length} member(s)`);
       return;
     }
 
-    void vscode.window.showInformationMessage(
-      `DevSwitcher: run group "${group.name}" started ${outcome.started.length} member(s).`,
-    );
+    say(`DevSwitcher: run group "${group.name}" started ${outcome.started.length} member(s)`);
   }
 
   /** Stop a running group by terminating its still-running members (teardown). */
@@ -280,6 +290,7 @@ export class GroupOrchestrator {
     signal: AbortSignal,
     report: (message: string) => void,
     stoppedMembers?: Set<string>,
+    untrackedMembers?: Set<string>,
   ): Promise<MemberHandle> {
     // The project's program is already running — an individual Run or Debug, or another
     // group's member. Treat it as ready and don't start or track it: the dependency chain
@@ -291,12 +302,19 @@ export class GroupOrchestrator {
     // Skipped is not unchecked (R46-02): the member is ready for this group once the group
     // that started it found it ready — its own port/HTTP gate may still be waiting — and
     // then once this group's own gate for it passes. A program started on its own (a Run, a
-    // Debug) has no such gate; its spawn is the readiness.
-    if (this.taskRunner.invocations.current(projectId)?.running === true) {
+    // Debug) has no such gate; its spawn is the readiness. Each answer counts only while the
+    // run it was about still runs (R48-03): a program that ended while this group waited is
+    // not ready, however late a probe of it succeeds.
+    const running = this.taskRunner.invocations.current(projectId);
+    if (running?.running === true) {
+      const owner = running;
+      const alive = (): boolean => this.taskRunner.invocations.current(projectId) === owner && owner.running;
+      const entry = this.readiness.get(projectId);
+      const prior = untilAborted(entry?.owner === owner ? entry.ready : Promise.resolve({ started: true }), signal)
+        .then((result) => (result.started && !alive() ? { started: false } : result));
       const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
-      const prior = untilAborted(this.readiness.get(projectId) ?? Promise.resolve({ started: true }), signal);
       const name = this.registry.project(projectId)?.name ?? projectId;
-      return { ready: this.gateReadiness(prior, gate, name, signal, report), terminate: () => {} };
+      return { ready: this.gateReadiness(prior, gate, name, signal, report, { alive }), terminate: () => {} };
     }
     // One action per project, shared with the single-project commands through the TaskRunner
     // (R38-03): a member does not prepare a project another action holds, and a Stop on the
@@ -421,11 +439,21 @@ export class GroupOrchestrator {
           stoppedByGroup = true;
           startedTask.terminate();
           // The program may be over and its post-build running: the group's Stop ends that
-          // too (R44-04) — the member stays in the group until its post-build is over.
-          terminateBuildEvents(projectId, 'post');
+          // too (R44-04) — the member stays in the group until its post-build is over. Only
+          // while the member still holds the project (R48-02): a teardown can reach this
+          // handle long after, when the post-build running is another action's.
+          if (this.taskRunner.invocations.current(projectId) === own) {
+            terminateBuildEvents(projectId, 'post');
+          }
         },
       };
-      tracked.push(handle);
+      // A debug session that cannot be told apart (R48-01): nothing to track or stop — the
+      // group reports it as untracked instead of counting it as run.
+      if (startedTask.untracked === true) {
+        untrackedMembers?.add(projectId);
+      } else {
+        tracked.push(handle);
+      }
       // The member keeps the project until the program — and a run member's post-build after
       // it — is over (R40-05 · R40-06), so nothing else starts on the project in between.
       // It reports the program as running only while it runs (R44-02 · R44-05): from the
@@ -434,8 +462,14 @@ export class GroupOrchestrator {
       // event that ends it, and during the post-build.
       handedOver = true;
       own.markRunning(() => startedTask.isRunning());
-      const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report);
-      this.readiness.set(projectId, gated); // what another group that skips it waits for (R46-02)
+      // A probe that passes after the program ended is not a ready member (R48-03); its end
+      // also stops the probe, rather than waiting out the timeout.
+      // (An untracked session's end is not known: its probe alone answers.)
+      const live = startedTask.untracked === true ? undefined : { alive: () => startedTask.isRunning(), ended: startedTask.done };
+      const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report, live);
+      // What another group that skips it waits for (R46-02) — this run's answer only (R48-03).
+      const entry = { owner: own, ready: gated };
+      this.readiness.set(projectId, entry);
       void (async () => {
         try {
           const result = await startedTask.done;
@@ -450,13 +484,15 @@ export class GroupOrchestrator {
             }
           }
         } finally {
-          if (this.readiness.get(projectId) === gated) {
+          if (this.readiness.get(projectId) === entry) {
             this.readiness.delete(projectId);
           }
           own.release();
           // Out of the group once everything it started is over — the program and the
           // post-build after it (R44-04): until then the group's Stop still reaches it.
-          this.prune(group.id, tracked, handle);
+          if (startedTask.untracked !== true) {
+            this.prune(group.id, tracked, handle);
+          }
         }
       })();
 
@@ -508,6 +544,10 @@ export class GroupOrchestrator {
    * has spawned it waits for the port to open / HTTP status to match within the timeout;
    * a timeout (or cancel via `signal`) resolves `started:false` so the group aborts + tears
    * down. If the process never spawned (started:false) the probe is skipped.
+   *
+   * `live` ties the probe to the run it is about (R48-03): a probe that passes once the
+   * program is gone (`alive()` false) is not ready, and the program's end (`ended`) stops the
+   * probe at once instead of letting it wait out its timeout.
    */
   private async gateReadiness(
     spawn: Promise<{ started: boolean }>,
@@ -515,14 +555,26 @@ export class GroupOrchestrator {
     projectName: string,
     signal: AbortSignal,
     report: (message: string) => void,
+    live?: { alive: () => boolean; ended?: Promise<unknown> },
   ): Promise<{ started: boolean }> {
     const spawned = await spawn;
     if (!spawned.started || !readiness) {
       return spawned;
     }
     report(`waiting for ${projectName} (${describeReadiness(readiness)})…`);
-    const { ready } = await waitForReadiness(readiness, signal);
-    return { started: ready };
+    const probe = new AbortController();
+    const stop = (): void => probe.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) {
+      probe.abort();
+    }
+    void live?.ended?.then(stop);
+    try {
+      const { ready } = await waitForReadiness(readiness, probe.signal);
+      return { started: ready && (live?.alive() ?? true) };
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
   }
 
   /** Remove a finished member; when a group has no members left, drop it from `running`. */

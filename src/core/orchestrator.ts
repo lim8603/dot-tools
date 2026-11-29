@@ -70,6 +70,13 @@ export class Orchestrator {
    *  is stale in the terminate event, so polling it would leave the Stop button stuck on. */
   private readonly debugSessions = new Map<string, { session: vscode.DebugSession; projectId: string }>();
 
+  /** Who a tracked session belongs to, asked when it matters (R48-04): the launch that took
+   *  it, once it has — the start event that recorded `projectId` can come before the launch
+   *  takes an untagged session, and named a same-named project in another folder. */
+  private debugSessionOwner(entry: { session: vscode.DebugSession; projectId: string }): string {
+    return launchedProjectOf(entry.session) ?? entry.projectId;
+  }
+
   constructor(
     private readonly registry: AdapterRegistry,
     private readonly store: StateStore,
@@ -617,8 +624,9 @@ export class Orchestrator {
 
     // Debug sessions live outside the task system — stop the tracked session(s) we started
     // for this project (see debugSessions).
-    for (const { session, projectId } of this.debugSessions.values()) {
-      if (projectId === activeId) {
+    for (const entry of this.debugSessions.values()) {
+      const { session } = entry;
+      if (this.debugSessionOwner(entry) === activeId) {
         await vscode.debug.stopDebugging(session);
         stopped = true;
       }
@@ -1246,7 +1254,7 @@ export class Orchestrator {
       return;
     }
     const taskRunning = this.taskRunner.isRunning(activeId);
-    const debugRunning = [...this.debugSessions.values()].some((s) => s.projectId === activeId);
+    const debugRunning = [...this.debugSessions.values()].some((s) => this.debugSessionOwner(s) === activeId);
     this.statusBar.setStopVisible(taskRunning || debugRunning);
   }
 
