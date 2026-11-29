@@ -22,6 +22,7 @@ import {
   resolveSlnRef,
   effectiveConfiguration,
   invalidMsbuildProperties,
+  responseDirProblem,
   responseFile,
   memberUserProperties,
   msbuildEscape,
@@ -374,17 +375,23 @@ describe('msbuild argument assembly', () => {
   // R34-01 · R34-05 (measured on MSBuild 18.12): every Unicode White_Space character from
   // U+0020 up splits an unquoted argument; the spawner protects only the space and the tab;
   // a quoted value inside a response file arrives whole.
-  it('R34-01/05: an argument MSBuild would split moves, quoted, into a response file in its place', () => {
+  it('R34-01/05 · R36-01: with an argument MSBuild would split, the whole argv goes, quoted, into one response file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
     try {
       const breaks = ['\u0085', '\u00A0', '\u1680', '\u2000', '\u200A', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000'];
       for (const c of breaks) {
-        const [project, cfg, user] = msbuildArgv([`C:\\a${c}b\\p.vcxproj`, '/p:Configuration=Debug', `/p:Marker=x${c}-t:Evil`], dir);
-        assert.equal(cfg, '/p:Configuration=Debug', 'plain arguments stay on the command line');
-        assert.equal(readFileSync(project.slice(1), 'utf8'), `\uFEFF"C:\\a${c}b\\p.vcxproj"\r\n`);
-        assert.equal(readFileSync(user.slice(1), 'utf8'), `\uFEFF/p:Marker="x${c}-t:Evil"\r\n`);
+        const argv = msbuildArgv([`C:\\a${c}b\\p.vcxproj`, '/p:Configuration=Debug', '@C:\\t\\ctx.rsp', `/p:Marker=x${c}-t:Evil`, '/t:My App', '/m'], dir);
+        assert.equal(argv.length, 1, 'one response file for the whole call');
+        assert.equal(
+          readFileSync(argv[0].slice(1), 'utf8'),
+          `\uFEFF"C:\\a${c}b\\p.vcxproj"\r\n/p:Configuration="Debug"\r\n@C:\\t\\ctx.rsp\r\n/p:Marker="x${c}-t:Evil"\r\n"/t:My App"\r\n/m\r\n`,
+        );
       }
-      // Space, tab, U+200B and U+FEFF are not split on (or the spawner quotes them).
+      // R36-01: the same argument twice made two `@` of one content-named file (MSB1013).
+      const twice = msbuildArgv(['p.vcxproj', '/p:M=x\u00A0y', '/p:M=mid', '/p:M=x\u00A0y'], dir);
+      assert.equal(twice.length, 1);
+      assert.equal(readFileSync(twice[0].slice(1), 'utf8'), '\uFEFFp.vcxproj\r\n/p:M="x\u00A0y"\r\n/p:M="mid"\r\n/p:M="x\u00A0y"\r\n', 'order and repeats kept');
+      // Space, tab, U+200B and U+FEFF are not split on (or the spawner quotes them): unchanged.
       assert.deepEqual(msbuildArgv(['/p:A=a b', '/p:B=a\tb', '/p:C=a\u200Bb', '/p:D=a\uFEFFb'], dir), ['/p:A=a b', '/p:B=a\tb', '/p:C=a\u200Bb', '/p:D=a\uFEFFb']);
       // A trailing backslash would escape the closing quote (measured) — written %5C.
       const [dirProp] = msbuildArgv(['/p:SolutionDir=C:\\a\u00A0b\\'], dir);
@@ -393,6 +400,21 @@ describe('msbuild argument assembly', () => {
       assert.deepEqual(userMsbuildProperties(['Marker=x\u00A0-t:Evil']), ['Marker=x\u00A0-t:Evil']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // R36-02 (measured): a temp folder with an NBSP and no plain space cut the `@path` itself
+  // (MSB1022 on every retry). It stops before MSBuild, naming the folder and the fix.
+  it('R36-02: a temp folder MSBuild cannot be handed stops with the cause, writing nothing', () => {
+    const base = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    try {
+      const bad = join(base, 'a b');
+      assert.match(responseDirProblem(bad) ?? '', /U\+00A0.*TMP and TEMP/);
+      assert.equal(responseDirProblem(join(base, 'a b')), undefined, 'a plain space is quoted by the spawner');
+      assert.throws(() => msbuildArgv(['p.vcxproj', '/p:M=x y'], bad), /U\+00A0/);
+      assert.throws(() => responseFile(['A=1'], bad), /U\+00A0/);
+      assert.deepEqual(readdirSync(base), [], 'the folder was not even created');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
     }
   });
   // R32-06 (measured on MSBuild 18.12): `A.B` is refused with MSB4177; `A-B` and `A_B` pass.

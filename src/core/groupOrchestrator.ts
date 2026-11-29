@@ -292,6 +292,15 @@ export class GroupOrchestrator {
       const member = group.members.find((m) => m.projectId === projectId);
       const launchDebug = member?.debug === true;
 
+      // A cancelled start begins nothing more: checked before every step that starts
+      // something (pre-build, build, post-build, the run task, the debugger) — not only
+      // before the last one, since each await in between can see the cancel (R34-03 · R36-04).
+      const goOn = (): void => {
+        if (signal.aborted) {
+          throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
+        }
+      };
+
       // Two-stage adapters (CMake) configure with the overlay first (§7.4 / ADR-014).
       await adapter.prepareInvocation?.(project, selection, config);
       // Adapter veto (ADR-019) — e.g. a CMake library target can be built but never
@@ -300,6 +309,7 @@ export class GroupOrchestrator {
       if (blocked) {
         throw new DevSwitcherError('GROUP_MEMBER_BLOCKED', `${project.name}: ${blocked}`);
       }
+      goOn();
       // Pre-build commands run first, as for an individual Run/Debug (R-5) — a member
       // whose code generation lives there would otherwise start stale.
       const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre');
@@ -314,6 +324,7 @@ export class GroupOrchestrator {
         ? adapter.actions.build && adapter.actions.debugRequiresBuild !== false
         : adapter.actions.runRequiresBuild === true;
       if (needsBuild) {
+        goOn();
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), projectId);
         if (!build.succeeded) {
           throw new DevSwitcherError(
@@ -325,6 +336,7 @@ export class GroupOrchestrator {
 
       // A debug member's post-build follows its build, before the debugger starts.
       if (launchDebug && needsBuild) {
+        goOn();
         const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post');
         if (!post.ok) {
           throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure('post', post)}`);
@@ -340,13 +352,9 @@ export class GroupOrchestrator {
           throw new DevSwitcherError('GROUP_MEMBER_BLOCKED', `${project.name}: ${message}`);
         }
       }
-      // The group was cancelled while this member prepared, built or looked up its path —
-      // nothing was running yet, so there was nothing to tear down: do not start it (R34-03).
-      if (signal.aborted) {
-        throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
-      }
+      goOn();
       const startedTask = launchDebug
-        ? await this.startDebugMember(project, adapter, selection, config)
+        ? await this.startDebugMember(project, adapter, selection, config, goOn)
         : await this.taskRunner.start(adapter.createRunTask(project, selection, config), projectId);
       tracked.push(startedTask);
       // A run member's post-build runs after it exits successfully, as an individual Run's.
@@ -369,8 +377,11 @@ export class GroupOrchestrator {
         terminate: () => startedTask.terminate(),
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      void vscode.window.showErrorMessage(`DevSwitcher: ${message}`);
+      // A cancel is the user's own doing — runGroup reports it once; no error per member.
+      if (!signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error);
+        void vscode.window.showErrorMessage(`DevSwitcher: ${message}`);
+      }
       throw error;
     }
   }
@@ -388,8 +399,10 @@ export class GroupOrchestrator {
     adapter: LanguageAdapter,
     selection: Selection,
     config: InvocationConfig,
+    goOn: () => void,
   ): Promise<StartedTask> {
     const debugConfig = await adapter.createDebugConfig(project, selection, config);
+    goOn(); // cancelled while the debugger and the executable were resolved (R36-04)
     let session: vscode.DebugSession | undefined;
     let finishDone: () => void = () => {};
     const done = new Promise<TaskResult>((resolve) => {

@@ -28,7 +28,9 @@ import {
   memberUserProperties,
   msbuildArgv,
   msbuildBuildArgs,
+  needsWholeResponseFile,
   parseVcxprojConfigurations,
+  responseDirProblem,
   responseFile,
   solutionContextProperties,
   solutionProperties,
@@ -404,11 +406,39 @@ async function exclusionFor(project: ProjectInfo, sel: Selection, config: Invoca
   return exclusionReason(project, sel, config, ctx?.model, ctx?.member);
 }
 
-/** The argv of a call about to run: its response file written (R32-07), and every argument
- *  MSBuild would split moved into a quoted response file (msbuildArgv, R34-01 · R34-05). */
-function argsOf(call: MsbuildCall, target?: string): string[] {
-  const files = call.responseProperties?.length ? [responseFile(call.responseProperties)] : [];
-  return msbuildArgv(msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target, files));
+/** Shown in a preview where a response file would be passed (TaskOptions.preview). */
+const PREVIEW_RESPONSE_FILE = '<response file>';
+
+/**
+ * The argv of a call: for a task that runs, its response file written (R32-07) and every
+ * argument MSBuild would split moved into a quoted response file (msbuildArgv, R34-01 ·
+ * R34-05). For a preview nothing is written (R36-06): the arguments as MSBuild will read
+ * them, with a placeholder where DevSwitcher's response file goes.
+ */
+function argsOf(call: MsbuildCall, target?: string, preview = false): string[] {
+  const hasResponse = (call.responseProperties?.length ?? 0) > 0;
+  const files = !hasResponse ? [] : preview ? [PREVIEW_RESPONSE_FILE] : [responseFile(call.responseProperties!)];
+  const args = msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target, files);
+  return preview ? args : msbuildArgv(args);
+}
+
+/** Whether running `call` writes a response file — DevSwitcher's own or msbuildArgv's. */
+function writesResponseFile(call: MsbuildCall): boolean {
+  return (call.responseProperties?.length ?? 0) > 0 || needsWholeResponseFile(argsOf(call, undefined, true));
+}
+
+/**
+ * The run path prepareRun found, per project, with the request it was found for (R36-03):
+ * a watcher or Rescan clearing the caches while the evaluation ran left createRunTask
+ * unable to rebuild the same key, so Run reported "no executable" right after a successful
+ * lookup. The answer travels with the request instead; it is not a cache, so
+ * invalidateCache leaves it — the next prepareRun replaces it.
+ */
+const preparedRuns = new Map<string, { request: string; exe: string }>();
+
+/** The selection and overlay a run was prepared for — what createRunTask must match. */
+function runRequest(sel: Selection, config: InvocationConfig): string {
+  return JSON.stringify([sel.values, config]);
 }
 
 /**
@@ -611,9 +641,11 @@ export const vsAdapter: LanguageAdapter = {
 
   /** Build task: a member builds through its solution (`MSBuild <sln> /t:<target>`,
    *  ADR-026); a solution root or standalone project as itself. No shell (NFR-002). The
-   *  MSBuild path and the solution model are warm (prepareInvocation ran first). */
-  createBuildTask(project, sel, config) {
-    const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), argsOf(buildCall(project, sel, config)), {
+   *  MSBuild path and the solution model are warm (prepareInvocation ran first). A preview
+   *  task writes no response file (R36-06). */
+  createBuildTask(project, sel, config, options) {
+    const args = argsOf(buildCall(project, sel, config), undefined, options?.preview === true);
+    const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), args, {
       cwd: dirname(project.manifestPath),
       env: taskEnv(config),
     });
@@ -735,9 +767,14 @@ export const vsAdapter: LanguageAdapter = {
       // Unreachable through Run (validateAction vetoes first); guards the command preview.
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
-    // The solution model as prepareRun just loaded it, without re-reading the file.
-    const call = evalCall(project, sel, config, cachedMemberContext(project));
-    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseProperties);
+    // What prepareRun found for this very request (R36-03) — else, for a preview, what an
+    // earlier evaluation of the same context found (the solution model as cached, no read).
+    const prepared = preparedRuns.get(project.id);
+    let exe = prepared?.request === runRequest(sel, config) ? prepared.exe : undefined;
+    if (!exe) {
+      const call = evalCall(project, sel, config, cachedMemberContext(project));
+      exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseProperties);
+    }
     if (!exe) {
       throw new DevSwitcherError(
         'EXECUTABLE_NOT_FOUND',
@@ -802,7 +839,13 @@ export const vsAdapter: LanguageAdapter = {
       void vscode.window.showWarningMessage(`DevSwitcher: ${fallback}`);
     }
     // Nothing here writes a response file, so a blocked temp folder cannot stop a build that
-    // goes through the solution and needs none (R30-05).
+    // goes through the solution and needs none (R30-05). A build that does need one, from a
+    // temp folder MSBuild cannot be handed, stops here with the cause (R36-02) rather than
+    // failing in MSBuild with MSB1022 on every retry.
+    const problem = writesResponseFile(buildCall(project, sel, config)) ? responseDirProblem() : undefined;
+    if (problem) {
+      throw new DevSwitcherError('VS_TEMP_PATH', problem);
+    }
   },
 
   /**
@@ -814,7 +857,9 @@ export const vsAdapter: LanguageAdapter = {
    * executable". A real failure (MSBuild gone, MSBuild older than 17.8) surfaces as itself.
    */
   async prepareRun(project, sel, config) {
-    await this.resolveExecutable(project, sel, config);
+    preparedRuns.delete(project.id);
+    const exe = await this.resolveExecutable(project, sel, config);
+    preparedRuns.set(project.id, { request: runRequest(sel, config), exe }); // for createRunTask (R36-03)
   },
 
   /** Solutions build everything but never run/debug; library projects build only (ADR-019

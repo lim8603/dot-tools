@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -727,5 +727,86 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     );
     assert.equal(await runToEnd((await vsAdapter.createCleanTask!(tool, s, nbsp, 'project'))!), 0);
     assert.equal(await runToEnd((await vsAdapter.createCleanTask!(tool, s, nbsp, 'all'))!), 0);
+  });
+
+  // R36-01: the same NBSP property twice made two `@` of one content-named file — MSB1013.
+  it('R36-01: a repeated property with Unicode spaces — one response file, MSBuild accepts it', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    const twice: InvocationConfig = { compiler: { msbuildProperties: ['M=x y', 'M=mid', 'M=x y'] } };
+    await vsAdapter.prepareInvocation!(tool, s, twice);
+    const build = vsAdapter.createBuildTask(tool, s, twice);
+    assert.equal(argsOf(build).length, 1, argsOf(build).join(' '));
+    assert.equal(await runToEnd(build), 0);
+    await vsAdapter.prepareRun!(tool, s, twice);
+    assert.equal(await runToEnd((await vsAdapter.createCleanTask!(tool, s, twice, 'project'))!), 0);
+  });
+
+  /** Run `body` with TEMP/TMP pointing at `temp` (os.tmpdir() reads them on each call). */
+  async function withTemp(temp: string, body: () => Promise<void>): Promise<void> {
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+    process.env.TEMP = temp;
+    process.env.TMP = temp;
+    try {
+      await body();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+  }
+
+  // R36-02: a temp folder with an NBSP (no plain space) cut the `@path` itself — MSB1022 on
+  // every retry. A build that needs a response file now stops first, naming the cause; one
+  // through the solution that needs none still builds.
+  it('R36-02: an NBSP temp folder — stops with the cause when a response file is needed, builds when not', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const temp = out('t emp');
+    mkdirSync(temp, { recursive: true });
+    const s = sel('Debug', tool);
+    const nbsp: InvocationConfig = { compiler: { msbuildProperties: ['M=x y'] } };
+    await withTemp(temp, async () => {
+      await assert.rejects(() => vsAdapter.prepareInvocation!(tool, s, nbsp), /U\+00A0.*TMP and TEMP/);
+      await assert.rejects(() => vsAdapter.prepareRun!(tool, s, none), /U\+00A0/, 'the path lookup needs the context response file');
+      await vsAdapter.prepareInvocation!(tool, s, none);
+      assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, none)), 0, 'through the solution: no response file');
+    });
+  });
+
+  // R36-03: a watcher/Rescan clearing the caches while prepareRun's evaluation ran left Run
+  // without the path it had just found.
+  it('R36-03: caches cleared during prepareRun — Run gets the path prepareRun found', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    await vsAdapter.prepareInvocation!(tool, s, none);
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, none)), 0);
+    const pending = vsAdapter.prepareRun!(tool, s, none);
+    vsAdapter.invalidateCache?.(); // the watcher, while MSBuild evaluates
+    await pending;
+    const run = vsAdapter.createRunTask(tool, s, none);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), out('x64', 'Debug', 'tool.exe').toLowerCase());
+  });
+
+  // R36-06: the settings preview of the build line wrote each edited value to a response file.
+  it('R36-06: the settings preview writes nothing, and shows where the response file goes', async () => {
+    const temp = out('preview-temp');
+    mkdirSync(temp, { recursive: true });
+    const s = sel('Debug', tool);
+    await withTemp(temp, async () => {
+      for (const value of ['x one', 'x two']) {
+        const config: InvocationConfig = { compiler: { msbuildProperties: [`M=${value}`] } };
+        const preview = argsOf(vsAdapter.createBuildTask(tool, s, config, { preview: true }));
+        assert.ok(preview.includes(`/p:M=${value}`), preview.join(' '));
+        assert.throws(() => vsAdapter.createRunTask(tool, s, config, { preview: true }), /No built executable path/);
+      }
+      assert.equal(existsSync(join(temp, 'devswitcher-vs')), false, 'no response file for a preview');
+      // The same task for running does write it — the preview is what changed.
+      vsAdapter.createBuildTask(tool, s, { compiler: { msbuildProperties: ['M=x one'] } });
+      assert.equal(readdirSync(join(temp, 'devswitcher-vs')).length, 1);
+    });
   });
 });

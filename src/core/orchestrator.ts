@@ -659,10 +659,11 @@ export class Orchestrator {
 
     const selection = this.store.getSelection(project.id);
     const config = this.activeConfig(project);
-    this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this run
+    if (!this.claim(project)) {
+      return;
+    }
     this.statusBar.markActionBusy('debug');
     this.statusBar.setStopVisible(true); // stoppable from the start; renderActive/debug events recompute
-    this.inFlight.add(project.id);
     try {
       // Two-stage adapters (CMake) configure with the overlay before the build (§7.4).
       await adapter.prepareInvocation?.(project, selection, config);
@@ -685,6 +686,9 @@ export class Orchestrator {
       // (debugRequiresBuild:false) — it debugs the npm script directly (ADR-016).
       const debugBuilds = adapter.actions.build && adapter.actions.debugRequiresBuild !== false;
       if (debugBuilds) {
+        if (this.stopping.has(project.id)) {
+          return;
+        }
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), project.id);
         if (!build.succeeded) {
           if (this.stopping.has(project.id)) {
@@ -936,10 +940,11 @@ export class Orchestrator {
     const selection = this.store.getSelection(project.id);
     const config = this.activeConfig(project);
 
-    this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this run
+    if (!this.claim(project)) {
+      return;
+    }
     this.statusBar.markActionBusy(action);
     this.statusBar.setStopVisible(true); // stoppable while the task runs; the finally recomputes
-    this.inFlight.add(project.id);
     try {
       // Two-stage adapters (CMake) configure with the overlay here, before the build task
       // (which is a single `cmake --build`). A configure failure aborts the invocation.
@@ -969,6 +974,9 @@ export class Orchestrator {
       // A run may need a prior build (CMake: run executes a pre-built artifact, not a
       // self-building command). Build the target first and abort if it fails.
       if (action === 'run' && adapter.actions.runRequiresBuild) {
+        if (this.stopping.has(project.id)) {
+          return;
+        }
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), project.id);
         if (!build.succeeded) {
           if (!this.stopping.has(project.id)) {
@@ -1040,6 +1048,11 @@ export class Orchestrator {
     commands: string[] | undefined,
     phase: BuildEventPhase,
   ): Promise<boolean> {
+    // A Stop before the commands start, or one that lands as the last command succeeds,
+    // ends the invocation here like a failed command — nothing after it starts (R36-04).
+    if (this.stopping.has(project.id)) {
+      return false;
+    }
     const result = await runBuildEvents(this.taskRunner, project, commands, phase);
     if (!result.ok) {
       if (!this.stopping.has(project.id)) {
@@ -1047,6 +1060,23 @@ export class Orchestrator {
       }
       return false;
     }
+    return !this.stopping.has(project.id);
+  }
+
+  /**
+   * Claim the project for one Build/Run/Debug invocation; false (with a message) while
+   * another is still preparing or running. Two invocations of one project shared its stop
+   * flag, so the first to finish cleared the flag the second still needed (R36-05) — one at
+   * a time, as a running task already enforces. Synchronous on purpose: the check and the
+   * claim must not have an await between them.
+   */
+  private claim(project: ProjectInfo): boolean {
+    if (this.inFlight.has(project.id) || this.taskRunner.isRunning(project.id)) {
+      void vscode.window.showInformationMessage(`DevSwitcher: a task is already running for ${project.name}.`);
+      return false;
+    }
+    this.inFlight.add(project.id);
+    this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this one
     return true;
   }
 

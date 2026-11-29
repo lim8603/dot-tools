@@ -1,11 +1,14 @@
 import { strict as assert } from 'node:assert';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { AdapterRegistry } from '../../core/adapterRegistry';
+import { GroupOrchestrator } from '../../core/groupOrchestrator';
 import { Orchestrator } from '../../core/orchestrator';
 import { StateStore } from '../../core/stateStore';
 import { TaskRunner } from '../../core/taskRunner';
-import type { ActionCapabilities, LanguageAdapter, ProjectInfo } from '../../core/types';
+import type { ActionCapabilities, LanguageAdapter, ProjectInfo, RunGroup } from '../../core/types';
 import { StatusBarController } from '../../ui/statusBar';
 
 class MemoryMemento implements vscode.Memento {
@@ -21,28 +24,37 @@ class MemoryMemento implements vscode.Memento {
   }
 }
 
+type Step = 'prepareInvocation' | 'validateAction' | 'prepareRun' | 'createDebugConfig';
+
 /**
- * R34-03: Stop pressed while an invocation is between its tasks — here while prepareRun looks
- * up the run path, with nothing running to terminate — said "nothing running" and the run
- * started anyway once the lookup finished. Stop now cancels the invocation at its next step.
- * A minimal adapter whose prepareRun / prepareInvocation wait on a gate the test opens.
+ * R34-03 · R36-04 · R36-05: a Stop (or a run-group cancel) that lands while an invocation is
+ * between its tasks — preparing, checking, looking up the run path, resolving the debugger —
+ * must start nothing more. A minimal adapter whose steps can each wait on a gate the test
+ * opens; every task and debugger start is recorded in `calls`.
  */
-describe('Stop between the steps of an invocation (R34-03)', function () {
+describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 · R36-05)', function () {
   this.timeout(60000);
   let registry: AdapterRegistry;
   let store: StateStore;
+  let project: ProjectInfo;
   const calls: string[] = [];
+  let gated: Step | undefined;
   let gate: { open: () => void; waiting: boolean } = { open: () => {}, waiting: false };
-  let gated: 'prepareInvocation' | 'prepareRun' = 'prepareRun';
 
-  const wait = (step: string): Promise<void> => {
-    calls.push(step);
-    if (step !== gated) {
+  const step = (name: Step): Promise<void> => {
+    calls.push(name);
+    if (name !== gated) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
       gate = { open: resolve, waiting: true };
     });
+  };
+  const arm = (name: Step | undefined): void => {
+    calls.length = 0;
+    gated = name;
+    gate = { open: () => {}, waiting: false };
+    rmSync(marker, { force: true });
   };
   const until = async (done: () => boolean): Promise<void> => {
     const end = Date.now() + 10000;
@@ -51,16 +63,19 @@ describe('Stop between the steps of an invocation (R34-03)', function () {
       await new Promise((r) => setTimeout(r, 20));
     }
   };
+  let marker: string; // the debuggee writes it: a debugger that started
+  let debuggee: string;
+  const debugged = (): boolean => existsSync(marker);
+  const started = (): string[] => [...calls.filter((c) => ['build', 'run'].includes(c)), ...(debugged() ? ['debug'] : [])];
 
   before(async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ds-stop-'));
+    marker = join(dir, 'debugged');
+    debuggee = join(dir, 'debuggee.js');
+    writeFileSync(debuggee, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x');
+`);
     const folder = vscode.workspace.workspaceFolders![0];
-    const project: ProjectInfo = {
-      id: 'fake:svc',
-      name: 'svc',
-      adapterId: 'fake',
-      manifestPath: join(folder.uri.fsPath, 'Cargo.toml'),
-      workspaceFolder: folder,
-    };
+    project = { id: 'fake:svc', name: 'svc', adapterId: 'fake', manifestPath: join(folder.uri.fsPath, 'Cargo.toml'), workspaceFolder: folder };
     const task = (what: string): vscode.Task => {
       calls.push(what);
       return new vscode.Task(
@@ -82,11 +97,20 @@ describe('Stop between the steps of an invocation (R34-03)', function () {
       optionCatalog: [],
       configCategories: [],
       listProjects: async () => [project],
-      prepareInvocation: () => wait('prepareInvocation'),
-      prepareRun: () => wait('prepareRun'),
+      prepareInvocation: () => step('prepareInvocation'),
+      validateAction: async () => {
+        await step('validateAction');
+        return undefined;
+      },
+      prepareRun: () => step('prepareRun'),
       createBuildTask: () => task('build'),
       createRunTask: () => task('run'),
-      createDebugConfig: async () => ({ type: 'node', request: 'launch', name: 'Debug svc', program: 'x' }),
+      createDebugConfig: async () => {
+        await step('createDebugConfig');
+        // VS Code's built-in js-debug: a debugger that starts runs the debuggee, which
+        // writes the marker.
+        return { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee };
+      },
       resolveExecutable: async () => 'x',
       createProject: () => ({ kind: 'files', files: [] }),
       invalidateCache: () => {},
@@ -98,33 +122,89 @@ describe('Stop between the steps of an invocation (R34-03)', function () {
     await store.setActiveProject('fake:svc');
   });
 
-  for (const step of ['prepareRun', 'prepareInvocation'] as const) {
-    it(`Stop while ${step} waits: the run never starts`, async () => {
-      calls.length = 0;
-      gated = step;
-      gate = { open: () => {}, waiting: false };
-      const orchestrator = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
-      const run = orchestrator.run();
+  const orchestrator = (): Orchestrator => new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+
+  for (const name of ['prepareInvocation', 'validateAction', 'prepareRun'] as const) {
+    it(`Run: Stop while ${name} waits — nothing starts after it`, async () => {
+      arm(name);
+      const o = orchestrator();
+      const run = o.run();
       await until(() => gate.waiting);
-      await orchestrator.stop();
+      const before = started().length;
+      await o.stop();
       gate.open();
       await run;
+      assert.equal(started().length, before, `calls: ${calls.join(', ')}`);
       assert.ok(!calls.includes('run'), `calls: ${calls.join(', ')}`);
-      if (step === 'prepareInvocation') {
-        assert.ok(!calls.includes('build'), `nothing built after a stop while preparing: ${calls.join(', ')}`);
-      }
     });
   }
 
-  it('without a Stop the same flow runs (the gate itself is not what stops it)', async () => {
-    calls.length = 0;
-    gated = 'prepareRun';
-    gate = { open: () => {}, waiting: false };
-    const orchestrator = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
-    const run = orchestrator.run();
+  it('Run: without a Stop the same flow runs (the gate is not what stops it)', async () => {
+    arm('prepareRun');
+    const run = orchestrator().run();
     await until(() => gate.waiting);
     gate.open();
     await run;
-    assert.deepEqual(calls, ['prepareInvocation', 'build', 'prepareRun', 'run']);
+    assert.deepEqual(calls, ['prepareInvocation', 'validateAction', 'build', 'prepareRun', 'run']);
   });
+
+  it('Debug: without a Stop the debugger starts (the marker check sees a real start)', async () => {
+    arm(undefined);
+    await orchestrator().debug();
+    await until(() => debugged());
+  });
+
+  it('Debug: Stop while the debug config resolves — the debugger is not started', async () => {
+    arm('createDebugConfig');
+    const o = orchestrator();
+    const debug = o.debug();
+    await until(() => gate.waiting);
+    await o.stop();
+    gate.open();
+    await debug;
+    await new Promise((r) => setTimeout(r, 1500)); // a debuggee would have written by now
+    assert.equal(debugged(), false, 'the debugger was not started');
+  });
+
+  // R36-05: two invocations of one project shared the stop flag; the first to finish cleared
+  // it and the second ran. Now the second is turned away while the first is under way.
+  it('R36-05: a second Run while one prepares is turned away; Stop then stops the first', async () => {
+    arm('prepareRun');
+    const o = orchestrator();
+    const first = o.run();
+    await until(() => gate.waiting);
+    await o.run(); // returns at once: already under way
+    assert.equal(calls.filter((c) => c === 'prepareInvocation').length, 1, `calls: ${calls.join(', ')}`);
+    await o.stop();
+    gate.open();
+    await first;
+    assert.ok(!calls.includes('run'), `calls: ${calls.join(', ')}`);
+  });
+
+  // R36-04: a run-group member cancelled after its first preparation still built, and a
+  // Debug member still started its debugger. Driven through the member start itself.
+  for (const [name, debugMember] of [
+    ['prepareInvocation', false],
+    ['prepareRun', false],
+    ['prepareInvocation', true],
+    ['createDebugConfig', true],
+  ] as const) {
+    it(`R36-04: group ${debugMember ? 'Debug' : 'Run'} member cancelled while ${name} waits — nothing more starts`, async () => {
+      arm(name);
+      const groups = new GroupOrchestrator(registry, store, new TaskRunner());
+      const group: RunGroup = { id: 'group:g', name: 'g', members: [{ projectId: project.id, dependsOn: [], debug: debugMember }] };
+      const controller = new AbortController();
+      const startMember = (groups as unknown as {
+        startMember(id: string, g: RunGroup, tracked: unknown[], signal: AbortSignal, report: (m: string) => void): Promise<unknown>;
+      }).startMember.bind(groups);
+      const start = startMember(project.id, group, [], controller.signal, () => {});
+      await until(() => gate.waiting);
+      const before = started().length;
+      controller.abort();
+      gate.open();
+      await assert.rejects(start, /cancelled/);
+      await new Promise((r) => setTimeout(r, debugMember ? 1500 : 0)); // a debuggee would have written by now
+      assert.equal(started().length, before, `calls: ${calls.join(', ')}`);
+    });
+  }
 });

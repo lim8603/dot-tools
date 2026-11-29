@@ -697,12 +697,12 @@ export class SettingsPanel {
     // Pre/post-build commands (F21) wrap the build/run — shown so the whole sequence is visible.
     (config.preBuild ?? []).forEach((command) => lines.push(`pre:    ${command}`));
     if (adapter.actions.build) {
-      const build = this.previewOf(() => adapter.createBuildTask(project, selection, config));
+      const build = this.previewOf(() => adapter.createBuildTask(project, selection, config, { preview: true }));
       if (build) {
         lines.push(`build:  ${build}`);
       }
     }
-    const run = this.previewOf(() => adapter.createRunTask(project, selection, config));
+    const run = this.previewOf(() => adapter.createRunTask(project, selection, config, { preview: true }));
     if (run) {
       lines.push(`run:    ${run}`);
     }

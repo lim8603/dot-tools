@@ -329,29 +329,71 @@ function quotedProperty(property: string): string {
  */
 const UNPROTECTED_BREAK = /[^\P{White_Space} \t]/u;
 
+/** Whether `args` hold an argument MSBuild would split (UNPROTECTED_BREAK) — msbuildArgv
+ *  then needs a response file. */
+export function needsWholeResponseFile(args: readonly string[]): boolean {
+  return args.some((arg) => UNPROTECTED_BREAK.test(arg));
+}
+
 /**
  * The arguments of one MSBuild call, each kept whole whatever it holds (R34-01 · R34-05):
- * an argument with a character MSBuild would split on (UNPROTECTED_BREAK) moves into a
- * response file of its own, in quotes, at the same position — MSBuild reads a response file
- * in place, so order and "last /p: wins" are unchanged (measured). Quoting it on the command
- * line instead does not work: whether the quotes survive depends on the spawner (measured).
- * Covers every argument alike — the project path, DevSwitcher's properties and the user's
- * (an imported value with an NBSP stays one property) — so no input needs a rule of its own.
+ * when any argument has a character MSBuild would split on (UNPROTECTED_BREAK), the whole
+ * argv moves into one response file, every argument on its own line and quoted where it
+ * holds whitespace. Quoting on the command line instead does not work: whether the quotes
+ * survive depends on the spawner (measured). One file for the whole call, not one per
+ * argument: two equal arguments made two `@` of the same content-named file, which MSBuild
+ * refuses with MSB1013 (R36-01, measured); inside one file, repeated properties, a nested
+ * `@file` and "last /p: wins" all behave as on the command line (measured on 18.12).
+ * Covers every argument alike — the project path, targets, DevSwitcher's properties and the
+ * user's (an imported value with an NBSP stays one property). Without such a character the
+ * argv is returned as is.
  */
 export function msbuildArgv(args: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string[] {
-  return args.map((arg) => {
-    if (!UNPROTECTED_BREAK.test(arg)) {
-      return arg;
-    }
-    const property = /^([/-](?:p|property):)(.*)$/is.exec(arg);
-    const line = property ? `${property[1]}${quotedProperty(property[2])}` : `"${arg}"`;
-    return `@${writeResponseFile([line], dir)}`;
-  });
+  if (!needsWholeResponseFile(args)) {
+    return [...args];
+  }
+  return [`@${writeResponseFile(args.map(responseLine), dir)}`];
+}
+
+/** One argv entry as a response-file line: a property with its value quoted, a response file
+ *  as is, anything holding whitespace quoted whole, the rest unchanged. */
+function responseLine(arg: string): string {
+  const property = /^([/-](?:p|property):)(.*)$/is.exec(arg);
+  if (property) {
+    return `${property[1]}${quotedProperty(property[2])}`;
+  }
+  if (arg.startsWith('@')) {
+    return arg;
+  }
+  return /\p{White_Space}/u.test(arg) ? `"${arg}"` : arg;
+}
+
+/**
+ * Why response files cannot live in `dir`, or undefined when they can. Their own path goes
+ * to MSBuild as `@path`, outside any quotes — a temp folder with an NBSP (and no plain
+ * space for the spawner to quote) cuts that argument, and every retry writes to the same
+ * place (R36-02, measured MSB1022). There is no safe place to guess instead, so the call
+ * stops before MSBuild with the cause and the fix.
+ */
+export function responseDirProblem(dir: string = join(tmpdir(), 'devswitcher-vs')): string | undefined {
+  const bad = UNPROTECTED_BREAK.exec(dir);
+  if (!bad) {
+    return undefined;
+  }
+  const code = `U+${bad[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  return (
+    `The temp folder ${dir} contains ${code}, a character MSBuild splits arguments on, so its response files ` +
+    `cannot be passed to it. Set TMP and TEMP to a folder without it (for example C:\\Temp) and restart VS Code.`
+  );
 }
 
 /** Write response-file `lines` under a name derived from their content — reused while that
  *  file is complete and correct — and return its path. */
 function writeResponseFile(lines: readonly string[], dir: string): string {
+  const problem = responseDirProblem(dir);
+  if (problem) {
+    throw new DevSwitcherError('VS_TEMP_PATH', problem);
+  }
   const text = '﻿' + lines.join('\r\n') + '\r\n';
   const file = join(dir, `ctx-${createHash('sha1').update(text).digest('hex')}.rsp`);
   if (readIfExists(file) === text) {

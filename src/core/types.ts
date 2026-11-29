@@ -389,6 +389,16 @@ export interface DiagnosticItem {
 // changing an adapter never touches UI/orchestrator code.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * How a build/run task will be used. `preview: true` — the settings page only shows the
+ * command and never runs the task, so an adapter must not write anything for it (the VS
+ * adapter's response files would otherwise keep every edited property value on disk,
+ * R36-06) and may show placeholders for what it would write. Omitted = the task runs.
+ */
+export interface TaskOptions {
+  preview?: boolean;
+}
+
 export interface LanguageAdapter {
   readonly id: string; // 'cargo' | 'cmake' | 'dotnet' | 'python'
   readonly displayName: string; // e.g. 'Rust (Cargo)'
@@ -427,8 +437,8 @@ export interface LanguageAdapter {
   // `config` is the active (project × profile) invocation overlay (§7). Passed
   // as an explicit argument (OQ-002, resolved 2026-08-15); the orchestrator
   // resolves it from PersistedState and hands it in.
-  createBuildTask(project: ProjectInfo, sel: Selection, config: InvocationConfig): vscode.Task; // not called when actions.build === false (ADR-002)
-  createRunTask(project: ProjectInfo, sel: Selection, config: InvocationConfig): vscode.Task; // injects config.runArgs (F16)
+  createBuildTask(project: ProjectInfo, sel: Selection, config: InvocationConfig, options?: TaskOptions): vscode.Task; // not called when actions.build === false (ADR-002)
+  createRunTask(project: ProjectInfo, sel: Selection, config: InvocationConfig, options?: TaskOptions): vscode.Task; // injects config.runArgs (F16)
   createDebugConfig(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<vscode.DebugConfiguration>;
   resolveExecutable(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<string>; // resolve path before debug (ADR-005)
 
