@@ -209,3 +209,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 473, 통합 단일 54 + 1 pending(POSIX 전용), 멀티루트 4.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 270.38 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `prepareRun` · 제어 문자 메시지 존재, `spawnSync` 없음.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 원격 확장 호스트, 오류 토스트 화면, 실제 설정 페이지 클릭으로 본 미리보기(어댑터 호출로만 확인).
+
+### EV-029 R32 처리분 재리뷰 (세션 #035, 2026-11-29)
+
+- `1ee282c..8f70698` 소스와 후속 문서 `a0a6bbc`를 검토했다. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 473건, 실제 VS Code 통합 단일 루트 54건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
+- Windows MSBuild 18.12.3.55912에서 유니코드 공백의 사용자 속성·응답 파일 구분자 처리와, 속성 시트만 바뀌고 캐시 키가 같을 때 Run이 이전 TargetPath를 사용하는 것을 확인했다. 코어 호출 대조에서 `prepareRun` 대기 중 Stop·그룹 시작 취소 뒤에도 Run이 시작됐다.
+- R32 항목별 판정, R26·R28·R30 회귀와 네 가지 설계 판단은 `members/Seunghyun/workspace/session_logs/session_2026-11-29_035.md`에 기록했다. R34-01~06 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격 호스트, 실제 설정 UI 클릭·토스트 화면과 VSIX 재설치는 이번 검증에서 실행하지 않았다.
