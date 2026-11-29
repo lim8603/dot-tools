@@ -241,3 +241,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 478, 통합 단일 72 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `f2f4950`.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 271.18 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg, 원격 확장 호스트, 토스트 화면, 실제 Stop · 그룹 취소 버튼 클릭(코어 메서드 호출), pre-build 마지막 명령이 성공하는 순간의 Stop(코드 경로만 — 시점을 맞추는 시험은 만들지 않음).
+
+### EV-029 R36 처리분 재리뷰 (세션 #037, 2026-11-29)
+
+- `4487c58..f2f4950` 소스와 후속 문서 `4d16237` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 478건, 실제 VS Code 통합 단일 루트 72건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
+- Windows MSBuild 18.12.3.55912에서 같은 속성의 반복 순서와 NBSP만 들어간 TEMP의 사전 차단을 확인했다. 일반 공백 TEMP에 중첩한 응답 파일의 경로는 MSB1022였고 인용한 대조는 성공했다. 코어 프로브에서 마지막 pre-build 성공과 Stop을 겹치면 Build가 막히는 것을 확인했다. 여러 명령의 중간과 다른 명령의 프로젝트 잠금 경계는 R38-02·03에 기록했다.
+- R36 항목별 판정, R26·R28·R30·R32·R34 회귀 및 설계 판단은 `members/Seunghyun/workspace/session_logs/session_2026-11-29_037.md`에 기록했다. R38-01~05 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격 호스트, GUI 버튼·토스트와 VSIX 재설치는 이번에 실행하지 않았다.
