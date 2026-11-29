@@ -112,6 +112,9 @@ export interface LanguageAdapter {
   // 선택적 — 동기 단일 Task 모델로 표현 못 하는 2단계 툴체인의 사전 단계. 오케스트레이터가 build/run/debug Task 실행 전에 await한다. CMake가 여기서 configure(`cmake -S -B -D…`)로 오버레이 -D를 주입한다(ADR-014). 단일 명령 빌드(cargo/dotnet/python)는 미구현(생략). 실패 시 throw→오케스트레이터가 호출 중단.
   prepareInvocation?(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<void>;   // 【신규 TASK-034】
 
+  // 선택적 — `createRunTask` 바로 앞의 비동기 단계. prepareInvocation · pre-build · (runRequiresBuild면) build 뒤에 오케스트레이터와 Run Group(디버그 아닌 멤버)이 await한다. 실행 경로가 빌드가 쓴 문맥에 따라 달라지는 어댑터가 여기서 경로를 찾고, 동기 `createRunTask`는 캐시만 읽는다(설정 페이지 미리보기가 편집마다 createRunTask를 부르므로 거기서 도구를 실행하면 안 된다). VS가 TargetPath를 평가한다(ADR-026, R32-02 · R32-03). 실패 시 throw → 그 오류로 Run 중단.
+  prepareRun?(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<void>;   // 【신규 MS-024/R32】
+
   // 선택적 — run/debug 사전 거부(veto). 현재 선택으로 액션이 불가하면 사용자용 사유 문자열을 반환(진행 가능이면 undefined). 오케스트레이터가 정보 토스트 후 중단 — 사유는 어댑터가, 표시는 UI가(INV-2). `prepareInvocation` 뒤(캐시 웜) 호출. CMake: lib 타겟 = "built, but not run/debugged"(VS 동작, ADR-019).
   validateAction?(action: 'run' | 'debug', project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<string | undefined>;   // 【신규 MS-021/ADR-019】
 

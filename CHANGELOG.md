@@ -47,8 +47,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   DevSwitcher sets, so they can override it. Each line is one property and its value is
   taken as written, `;` and `,` included (`DefineConstants=A;B` is one property); `%XX` is
   MSBuild's escape. Each line is trimmed (write `%20` for an outer space). A line that is
-  not `Name=Value` with a valid property name stops Build, Run, Debug and Clean alike with
-  a message naming it — it is never passed to MSBuild as anything else.
+  not `Name=Value` with a valid property name (letters, digits, `_` and `-`), or that holds a
+  line break or another control character (write `%0A`), stops Build, Run, Debug and Clean
+  alike with a message naming it — it is never passed to MSBuild as anything else.
+  The settings page's command preview shows a Run line only once a Run or Debug has found
+  the executable for that configuration; it never runs MSBuild itself.
 
 ### Known issues
 

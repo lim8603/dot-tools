@@ -200,3 +200,12 @@
 - `72ec5f2..1ee282c`의 R30-01~09와 R26·R28 회귀를 확인했다. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 468건, VS Code 통합 단일 루트 51건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건을 건너뛰었다.
 - MSBuild 18.12.3.55912 추가 실측에서 `@` 단독 줄 차단, BOM 응답 파일의 비BMP 값 보존, 8개 프로세스 동시 생성 성공을 확인했다. 가져온 속성 값의 줄바꿈이 MSBuild 인자 경계를 깨뜨려 경로 평가 중 테스트 타깃을 실행했고, 설정 미리보기에서는 캐시 미스가 동기 평가를 시작했다.
 - 세부 판정과 두 설계 검토는 `members/Seunghyun/workspace/session_logs/session_2026-11-28_033.md`에 기록했다. R32-01~07 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격·네트워크 드라이브, VSIX 재설치는 이번 리뷰의 실측 범위에 포함하지 않았다.
+
+### EV-029 갱신 — 세 번째 재리뷰 지적 R32-01~07 처리 (세션 #034, 2026-11-29)
+
+- 처리: 속성 줄의 제어 문자 · `.` 이름 거부(R32-01 · 06), Run 경로를 새 훅 `prepareRun`에서 비동기 평가 · `createRunTask`는 캐시 전용 · 동기 MSBuild 제거(R32-02), 캐시 무효화 뒤 MSBuild 재탐지 · 마지막 MSBuild 경로 기억(R32-03), XML 문자가 아닌 참조 보존 · `parseSolution` 예외 격리(R32-04), 응답 파일 쓰기 실패 · 방치 임시 파일 정리(R32-05), 응답 파일 수명 명시(R32-07). ADR-026 「세 번째 재리뷰 후속」.
+- 회귀 통합 `vsReviewRegressions.test.ts` 3건(실제 MSBuild): R32-01 줄바꿈 값 → prepare · prepareRun · resolveExecutable · 프로젝트/전체 Clean이 같은 오류, 미리보기 빌드 인자에 없음 · R32-02 새 오버레이에서 `createRunTask`는 평가하지 않고 `prepareRun` 뒤 경로가 빌드 출력 · R32-03 빌드 전후 캐시 무효화에도 Build는 `MSBuild.exe` 절대 경로, Run은 재탐지 후 빌드 출력. R30-03은 `prepareRun`을 거치도록 갱신. **수정 전 코드(`1ee282c` 소스)로 새 3건 실패 → 수정 후 통과**(R30-03은 새 훅이 없어 실패).
+- 단위 5건: R32-01 제어 문자 7종 · R32-06 `.` · 한글 · 악센트 · R32-05 쓰기 실패(ENOSPC 주입) · 방치 임시 파일 정리 · R32-03 마지막 MSBuild · R32-04 범위 밖 참조 6종과 경계값. **수정 전 코드로 5건 실패 → 수정 후 통과.**
+- 검증: tsc · eslint · `git diff --check` Pass, unit 473, 통합 단일 54 + 1 pending(POSIX 전용), 멀티루트 4.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 270.38 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`. 번들에 `prepareRun` · 제어 문자 메시지 존재, `spawnSync` 없음.
+- 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg Debug 세션 시작, 원격 확장 호스트, 오류 토스트 화면, 실제 설정 페이지 클릭으로 본 미리보기(어댑터 호출로만 확인).
