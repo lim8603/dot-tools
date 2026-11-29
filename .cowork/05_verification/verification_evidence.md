@@ -270,3 +270,9 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 483, 통합 단일 81 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `c3ab59a`.
 - 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 271.69 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
 - 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg, 원격 확장 호스트, 토스트 화면(R40-03 그룹 알림 문구는 코드로만 — 시험은 「사용자가 멈춘 멤버」 기록까지), 실제 버튼 클릭.
+
+### EV-029 R40 A 처리분 재리뷰 (세션 #039, 2026-11-29)
+
+- `3ad9a97..c3ab59a` 코드와 문서 `7cb66c0` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 483건, 실제 VS Code 통합 단일 루트 81건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
+- R40-01~03 해소 확인. 실제 오케스트레이터를 호출하고 VS Code API 경계에서 기록한 결과, 멤버 Stop은 `stopped` 경고, 진행 취소는 `cancelled` 경고, 실제 준비 실패는 오류로 구분됐다. 삭제 모형에서는 현재 경로의 삭제 성공 또는 실패 뒤 남은 경로가 유지됐다.
+- 새 A R42-01은 낮음 수위의 테스트 격리 지적이다. 새 런타임 지적과 새 B 지적은 없었다. 상세 `members/Seunghyun/workspace/session_logs/session_2026-11-29_039.md`. 회사 솔루션 · 실제 cppvsdbg · 원격 호스트 · GUI 버튼과 토스트 화면 · VSIX 재설치는 이번에 실행하지 않았다.
