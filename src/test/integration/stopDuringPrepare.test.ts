@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -63,6 +63,10 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
       await new Promise((r) => setTimeout(r, 20));
     }
   };
+  let pre: ProjectInfo; // a project with two pre-build commands (R38-02)
+  let preBuild: string[];
+  let events: string; // what the pre-build commands wrote
+  const said = (): string[] => (existsSync(events) ? readFileSync(events, 'utf8').split('\n').filter(Boolean) : []);
   let marker: string; // the debuggee writes it: a debugger that started
   let debuggee: string;
   const debugged = (): boolean => existsSync(marker);
@@ -74,8 +78,17 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     debuggee = join(dir, 'debuggee.js');
     writeFileSync(debuggee, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x');
 `);
+    // R38-02: two pre-build commands; the first announces itself, then takes a while.
+    events = join(dir, 'events.log');
+    const say = join(dir, 'say.js');
+    writeFileSync(
+      say,
+      `require('fs').appendFileSync(${JSON.stringify(events)}, process.argv[2] + '\\n'); setTimeout(() => {}, Number(process.argv[3] || 0));\n`,
+    );
     const folder = vscode.workspace.workspaceFolders![0];
     project = { id: 'fake:svc', name: 'svc', adapterId: 'fake', manifestPath: join(folder.uri.fsPath, 'Cargo.toml'), workspaceFolder: folder };
+    pre = { ...project, id: 'fake:pre', name: 'pre' };
+    preBuild = [`node "${say}" pre1 1500`, `node "${say}" pre2`];
     const task = (what: string): vscode.Task => {
       calls.push(what);
       return new vscode.Task(
@@ -96,7 +109,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
       canCreateProject: false,
       optionCatalog: [],
       configCategories: [],
-      listProjects: async () => [project],
+      listProjects: async () => [project, pre],
       prepareInvocation: () => step('prepareInvocation'),
       validateAction: async () => {
         await step('validateAction');
@@ -120,6 +133,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     await registry.scan();
     store = new StateStore(new MemoryMemento());
     await store.setActiveProject('fake:svc');
+    await store.setInvocation('fake:pre', 'dev', { preBuild });
   });
 
   const orchestrator = (): Orchestrator => new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
@@ -207,4 +221,56 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
       assert.equal(started().length, before, `calls: ${calls.join(', ')}`);
     });
   }
+
+  type StartMember = (id: string, g: RunGroup, tracked: unknown[], signal: AbortSignal, report: (m: string) => void) => Promise<unknown>;
+  const memberStarter = (groups: GroupOrchestrator): StartMember =>
+    (groups as unknown as { startMember: StartMember }).startMember.bind(groups);
+  const groupOf = (member: ProjectInfo): RunGroup => ({ id: 'group:g', name: 'g', members: [{ projectId: member.id, dependsOn: [] }] });
+
+  // R38-02: a cancel that lands while one pre-build command runs used to let the next command
+  // run, then the build and the path lookup. Now nothing after the running command starts.
+  it('R38-02: group cancelled during the first of two pre-build commands â€” no second command, build or path lookup', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    const controller = new AbortController();
+    const start = memberStarter(new GroupOrchestrator(registry, store, new TaskRunner()))(pre.id, groupOf(pre), [], controller.signal, () => {});
+    await until(() => said().includes('pre1'));
+    controller.abort();
+    await assert.rejects(start, /cancelled/);
+    await new Promise((r) => setTimeout(r, 1000)); // a second command would have written by now
+    assert.deepEqual(said(), ['pre1']);
+    assert.deepEqual(started(), [], `calls: ${calls.join(', ')}`);
+    assert.ok(!calls.includes('prepareRun'), `calls: ${calls.join(', ')}`);
+  });
+
+  // R38-03: the one-action-per-project rule covered only the single-project commands; a
+  // run-group member prepared the same project alongside a Run, and vice versa.
+  it('R38-03: a group member is turned away while a Run prepares the project; Stop then stops the Run', async () => {
+    arm('prepareRun');
+    const runner = new TaskRunner(); // shared, as in the extension
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const run = o.run();
+    await until(() => gate.waiting);
+    const member = memberStarter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+    await assert.rejects(member, /busy/);
+    assert.equal(calls.filter((c) => c === 'prepareInvocation').length, 1, `calls: ${calls.join(', ')}`);
+    await o.stop();
+    gate.open();
+    await run;
+    assert.ok(!calls.includes('run'), `calls: ${calls.join(', ')}`);
+  });
+
+  it('R38-03: a Run is turned away while a group member prepares the project; Stop reaches the member', async () => {
+    arm('prepareInvocation');
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const member = memberStarter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+    await until(() => gate.waiting);
+    await o.run(); // returns at once: the member holds the project
+    assert.equal(calls.filter((c) => c === 'prepareInvocation').length, 1, `calls: ${calls.join(', ')}`);
+    await o.stop(); // the active project's action is the member's
+    gate.open();
+    await assert.rejects(member, /cancelled/);
+    assert.deepEqual(started(), [], `calls: ${calls.join(', ')}`);
+  });
 });

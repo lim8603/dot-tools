@@ -363,21 +363,27 @@ function responseLine(arg: string): string {
     return `${property[1]}${quotedProperty(property[2])}`;
   }
   if (arg.startsWith('@')) {
-    return arg;
+    // Inside a response file nobody quotes for us: a plain space in the temp folder (a user
+    // name with a space) cut the nested path — Run's path lookup and Clean failed with
+    // MSB1022 (R38-01, measured; quoted, it reads).
+    return /\p{White_Space}/u.test(arg) ? `@"${arg.slice(1)}"` : arg;
   }
   return /\p{White_Space}/u.test(arg) ? `"${arg}"` : arg;
 }
 
 /**
- * Why response files cannot live in `dir`, or undefined when they can. Their own path goes
- * to MSBuild as `@path`, outside any quotes — a temp folder with an NBSP (and no plain
- * space for the spawner to quote) cuts that argument, and every retry writes to the same
- * place (R36-02, measured MSB1022). There is no safe place to guess instead, so the call
- * stops before MSBuild with the cause and the fix.
+ * Why response files cannot live in `dir`, or undefined when they can. The outermost one
+ * goes to MSBuild as a command-line `@path`, quoted only by the spawner — which quotes an
+ * argument holding a plain space or tab, and nothing else. So a folder MSBuild would split
+ * (UNPROTECTED_BREAK) works when it also has a plain space or tab (measured: an ASCII space
+ * plus an NBSP reads), and fails when it has none (an NBSP or U+3000 alone: MSB1022 on every
+ * retry, R36-02). Only that case stops, before MSBuild, with the cause and the fix; nested
+ * response-file paths are quoted by responseLine (R38-01 · R38-05). No other place is
+ * guessed instead.
  */
 export function responseDirProblem(dir: string = join(tmpdir(), 'devswitcher-vs')): string | undefined {
   const bad = UNPROTECTED_BREAK.exec(dir);
-  if (!bad) {
+  if (!bad || /[ \t]/.test(dir)) {
     return undefined;
   }
   const code = `U+${bad[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;

@@ -2,6 +2,7 @@ import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import type { AdapterRegistry } from './adapterRegistry';
 import type { StateStore } from './stateStore';
+import type { Invocation } from './invocationGate';
 import type { TaskRunner } from './taskRunner';
 import type { BuildTreeDir, ChipValue, CleanScope, DiagnosticItem, DiagnosticResolution, InvocationConfig, LanguageAdapter, NewProjectTarget, ProjectFile, ProjectInfo, Selection } from './types';
 import type { StatusBarController } from '../ui/statusBar';
@@ -60,10 +61,6 @@ export class Orchestrator {
 
   /** projectIds the user just stopped (devSwitcher.stop) — so runCargoTask reports the
    *  terminated task as a stop, not a failure (no error toast). Cleared after the run settles. */
-  private readonly stopping = new Set<string>();
-  /** Projects with a Build/Run/Debug invocation under way — a Stop between its tasks cancels
-   *  it at the next step (stop(), R34-03). */
-  private readonly inFlight = new Set<string>();
   /** Increments per renderActive; a render overtaken by a newer one stops painting. */
   private renderGeneration = 0;
 
@@ -380,17 +377,21 @@ export class Orchestrator {
       return;
     }
 
-    this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this run
+    // One action per project (R38-03): a Clean must not run under a Run still preparing.
+    const invocation = this.claim(project, 'clean');
+    if (!invocation) {
+      return;
+    }
     this.statusBar.markActionBusy('build'); // clean reuses the build indicator
     this.statusBar.setStopVisible(true);
     try {
       const result = await this.taskRunner.run(task, project.id);
       // A user-initiated stop ends the task as "not succeeded"; that is not a failure.
-      if (!result.succeeded && !this.stopping.has(project.id)) {
+      if (!result.succeeded && !invocation.stopped) {
         await this.showTaskFailure('clean', result.exitCode);
       }
     } finally {
-      this.stopping.delete(project.id);
+      invocation.release();
       await this.renderActive(); // clear the busy spinner
     }
   }
@@ -485,7 +486,13 @@ export class Orchestrator {
       targets = picked.map((item) => ({ path: item.path, description: item.detail }));
     }
 
+    // One action per project (R38-03): no build may write into the tree while it goes.
+    const invocation = this.claim(project, 'delete');
+    if (!invocation) {
+      return;
+    }
     const failed: string[] = [];
+    try {
     for (const { path: dir } of targets) {
       try {
         // Outright, not to the trash. People delete a build tree to rebuild from a clean
@@ -503,6 +510,9 @@ export class Orchestrator {
         const message = error instanceof Error ? error.message : String(error);
         failed.push(`${displayPath(dir, workspaceRoot)} (${message})`);
       }
+    }
+    } finally {
+      invocation.release();
     }
 
     if (failed.length > 0) {
@@ -558,8 +568,11 @@ export class Orchestrator {
       const ours = typeof def.type === 'string' && (def.type.startsWith('devSwitcher.') || def.type === BUILD_EVENT_TASK_TYPE);
       return ours && def.projectId === activeId;
     });
+    // The action under way for this project, whichever entry point started it (Build, Run,
+    // Debug, Clean, a run-group member — R38-03): its own stop, which nobody else can clear.
+    const invocation = this.taskRunner.invocations.current(activeId);
     if (executions.length > 0) {
-      this.stopping.add(activeId); // suppress the run-failed toast for this user-initiated stop
+      invocation?.stop(); // suppress the failed toast for this user-initiated stop
       for (const execution of executions) {
         execution.terminate();
       }
@@ -578,8 +591,8 @@ export class Orchestrator {
     // 3. **An invocation between its tasks** — preparing (MSBuild probe, configure, path
     //    lookup) or checking, with no task or session yet. Stop flags it, and the invocation
     //    gives up at its next step instead of starting what was stopped (R34-03).
-    if (!stopped && this.inFlight.has(activeId)) {
-      this.stopping.add(activeId);
+    if (!stopped && invocation) {
+      invocation.stop();
       void vscode.window.showInformationMessage(`DevSwitcher: stopping ${project.name} — it will not start.`);
       stopped = true;
     }
@@ -659,7 +672,8 @@ export class Orchestrator {
 
     const selection = this.store.getSelection(project.id);
     const config = this.activeConfig(project);
-    if (!this.claim(project)) {
+    const invocation = this.claim(project, 'debug');
+    if (!invocation) {
       return;
     }
     this.statusBar.markActionBusy('debug');
@@ -675,23 +689,23 @@ export class Orchestrator {
           return;
         }
       }
-      if (this.stopping.has(project.id)) {
+      if (invocation.stopped) {
         return; // Stop pressed while preparing or checking (R34-03) — start nothing
       }
       // Pre-build commands (F21/C-5) run before the debug build, as before Build/Run (R-5).
-      if (!(await this.runBuildEvents(project, config.preBuild, 'pre'))) {
+      if (!(await this.runBuildEvents(invocation, project, config.preBuild, 'pre'))) {
         return;
       }
       // Compiled languages build a debuggable artifact first; Node opts out
       // (debugRequiresBuild:false) — it debugs the npm script directly (ADR-016).
       const debugBuilds = adapter.actions.build && adapter.actions.debugRequiresBuild !== false;
       if (debugBuilds) {
-        if (this.stopping.has(project.id)) {
+        if (invocation.stopped) {
           return;
         }
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), project.id);
         if (!build.succeeded) {
-          if (this.stopping.has(project.id)) {
+          if (invocation.stopped) {
             return; // the user pressed Stop during the build — not a failure to report
           }
           const showProblems = 'Show Problems';
@@ -706,14 +720,14 @@ export class Orchestrator {
         }
       }
       // Post-build commands follow the build they belong to — before the debugger starts.
-      if (debugBuilds && !(await this.runBuildEvents(project, config.postBuild, 'post'))) {
+      if (debugBuilds && !(await this.runBuildEvents(invocation, project, config.postBuild, 'post'))) {
         return;
       }
-      if (this.stopping.has(project.id)) {
+      if (invocation.stopped) {
         return;
       }
       const debugConfig = await adapter.createDebugConfig(project, selection, config);
-      if (this.stopping.has(project.id)) {
+      if (invocation.stopped) {
         return; // Stop pressed while the debugger and the executable were resolved (R34-03)
       }
       await vscode.debug.startDebugging(project.workspaceFolder, debugConfig);
@@ -721,8 +735,7 @@ export class Orchestrator {
       const message = error instanceof Error ? error.message : String(error);
       void vscode.window.showErrorMessage(`DevSwitcher: debug failed — ${message}`);
     } finally {
-      this.inFlight.delete(project.id);
-      this.stopping.delete(project.id);
+      invocation.release();
       await this.renderActive();
     }
   }
@@ -940,7 +953,8 @@ export class Orchestrator {
     const selection = this.store.getSelection(project.id);
     const config = this.activeConfig(project);
 
-    if (!this.claim(project)) {
+    const invocation = this.claim(project, action);
+    if (!invocation) {
       return;
     }
     this.statusBar.markActionBusy(action);
@@ -964,22 +978,22 @@ export class Orchestrator {
           return;
         }
       }
-      if (this.stopping.has(project.id)) {
+      if (invocation.stopped) {
         return; // Stop pressed while preparing or checking (R34-03) — start nothing
       }
       // Pre-build commands (F21/C-5) run first; a failure aborts the build.
-      if (!(await this.runBuildEvents(project, config.preBuild, 'pre'))) {
+      if (!(await this.runBuildEvents(invocation, project, config.preBuild, 'pre'))) {
         return;
       }
       // A run may need a prior build (CMake: run executes a pre-built artifact, not a
       // self-building command). Build the target first and abort if it fails.
       if (action === 'run' && adapter.actions.runRequiresBuild) {
-        if (this.stopping.has(project.id)) {
+        if (invocation.stopped) {
           return;
         }
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), project.id);
         if (!build.succeeded) {
-          if (!this.stopping.has(project.id)) {
+          if (!invocation.stopped) {
             await this.showTaskFailure('build', build.exitCode);
           }
           return;
@@ -991,7 +1005,7 @@ export class Orchestrator {
         try {
           await adapter.prepareRun(project, selection, config);
         } catch (error) {
-          if (!this.stopping.has(project.id)) {
+          if (!invocation.stopped) {
             const message = error instanceof Error ? error.message : String(error);
             void vscode.window.showErrorMessage(`DevSwitcher: run preparation failed — ${message}`);
           }
@@ -1000,7 +1014,7 @@ export class Orchestrator {
       }
       // A Stop pressed since the last task — during the checks or prepareRun's lookup, when
       // nothing was running to terminate — means the main task never starts (R34-03).
-      if (this.stopping.has(project.id)) {
+      if (invocation.stopped) {
         return;
       }
       // Task built after prepareInvocation so a sync run task (CMake) can read the warm cache.
@@ -1012,16 +1026,15 @@ export class Orchestrator {
       if (!result.succeeded) {
         // A user-initiated stop (devSwitcher.stop) ends the task as "not succeeded"; that is
         // not a failure, so skip the error toast for it.
-        if (!this.stopping.has(project.id)) {
+        if (!invocation.stopped) {
           await this.showTaskFailure(action, result.exitCode);
         }
         return;
       }
       // Post-build commands run only after the build/run succeeds.
-      await this.runBuildEvents(project, config.postBuild, 'post');
+      await this.runBuildEvents(invocation, project, config.postBuild, 'post');
     } finally {
-      this.inFlight.delete(project.id);
-      this.stopping.delete(project.id);
+      invocation.release();
       await this.renderActive(); // clear the busy spinner
     }
   }
@@ -1044,40 +1057,39 @@ export class Orchestrator {
    * Returns false when a command fails (the caller aborts the build).
    */
   private async runBuildEvents(
+    invocation: Invocation,
     project: ProjectInfo,
     commands: string[] | undefined,
     phase: BuildEventPhase,
   ): Promise<boolean> {
-    // A Stop before the commands start, or one that lands as the last command succeeds,
-    // ends the invocation here like a failed command — nothing after it starts (R36-04).
-    if (this.stopping.has(project.id)) {
+    // A Stop before any command, between two of them, or as the last one succeeds ends the
+    // invocation here like a failed command — nothing after it starts (R36-04 · R38-02).
+    if (invocation.stopped) {
       return false;
     }
-    const result = await runBuildEvents(this.taskRunner, project, commands, phase);
+    const result = await runBuildEvents(this.taskRunner, project, commands, phase, () => invocation.stopped);
     if (!result.ok) {
-      if (!this.stopping.has(project.id)) {
+      if (!result.cancelled && !invocation.stopped) {
         void vscode.window.showErrorMessage(`DevSwitcher: ${describeBuildEventFailure(phase, result)}`);
       }
       return false;
     }
-    return !this.stopping.has(project.id);
+    return true;
   }
 
   /**
-   * Claim the project for one Build/Run/Debug invocation; false (with a message) while
-   * another is still preparing or running. Two invocations of one project shared its stop
-   * flag, so the first to finish cleared the flag the second still needed (R36-05) — one at
-   * a time, as a running task already enforces. Synchronous on purpose: the check and the
-   * claim must not have an await between them.
+   * Claim the project for one action (Build, Run, Debug, Clean, Delete Build Tree);
+   * undefined (with a message) while another action — from here or a run group — is still
+   * preparing or running (R36-05 · R38-03). The claim is shared through the TaskRunner, so a
+   * run-group member cannot prepare the project alongside a Run either. Synchronous on
+   * purpose: the check and the claim must not have an await between them.
    */
-  private claim(project: ProjectInfo): boolean {
-    if (this.inFlight.has(project.id) || this.taskRunner.isRunning(project.id)) {
+  private claim(project: ProjectInfo, kind: string): Invocation | undefined {
+    const invocation = this.taskRunner.isRunning(project.id) ? undefined : this.taskRunner.invocations.claim(project.id, kind);
+    if (!invocation) {
       void vscode.window.showInformationMessage(`DevSwitcher: a task is already running for ${project.name}.`);
-      return false;
     }
-    this.inFlight.add(project.id);
-    this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this one
-    return true;
+    return invocation;
   }
 
   /** E4: prompt any required chip that is unset before running; false = cancelled. */

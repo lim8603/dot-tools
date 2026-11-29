@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { DevSwitcherError } from './errors';
+import { InvocationGate } from './invocationGate';
 import type { StartedTask, StartResult, TaskResult } from './types';
 
 /**
@@ -17,6 +18,10 @@ import type { StartedTask, StartResult, TaskResult } from './types';
  */
 export class TaskRunner {
   private readonly running = new Set<string>();
+
+  /** The one-action-per-project gate both orchestrators share — it covers the steps before
+   *  a task, as `running` covers the task itself (R38-03). */
+  readonly invocations = new InvocationGate();
 
   /** Whether a run is in flight for this lock key (a project id). */
   isRunning(lockKey: string): boolean {

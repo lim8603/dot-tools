@@ -431,8 +431,9 @@ function writesResponseFile(call: MsbuildCall): boolean {
  * The run path prepareRun found, per project, with the request it was found for (R36-03):
  * a watcher or Rescan clearing the caches while the evaluation ran left createRunTask
  * unable to rebuild the same key, so Run reported "no executable" right after a successful
- * lookup. The answer travels with the request instead; it is not a cache, so
- * invalidateCache leaves it — the next prepareRun replaces it.
+ * lookup. The answer travels with the request instead: the run task that follows takes it
+ * once (and drops it), a preview never reads it (R38-04). It is not a cache, so
+ * invalidateCache leaves it.
  */
 const preparedRuns = new Map<string, { request: string; exe: string }>();
 
@@ -762,15 +763,20 @@ export const vsAdapter: LanguageAdapter = {
    * file written: it is synchronous, and the settings-page preview calls it on every edit
    * (R32-02 · R34-04). A preview shows a run line once a Run or Debug evaluated that context.
    */
-  createRunTask(project, sel, config) {
+  createRunTask(project, sel, config, options) {
     if (isSolution(project)) {
       // Unreachable through Run (validateAction vetoes first); guards the command preview.
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
-    // What prepareRun found for this very request (R36-03) — else, for a preview, what an
-    // earlier evaluation of the same context found (the solution model as cached, no read).
-    const prepared = preparedRuns.get(project.id);
-    let exe = prepared?.request === runRequest(sel, config) ? prepared.exe : undefined;
+    // A run task to start takes what prepareRun found for this very request, once (R36-03);
+    // a preview never does — it shows the latest evaluation of the context, which a later
+    // Debug may have renewed (R38-04).
+    let exe: string | undefined;
+    if (options?.preview !== true) {
+      const prepared = preparedRuns.get(project.id);
+      preparedRuns.delete(project.id);
+      exe = prepared?.request === runRequest(sel, config) ? prepared.exe : undefined;
+    }
     if (!exe) {
       const call = evalCall(project, sel, config, cachedMemberContext(project));
       exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseProperties);

@@ -402,6 +402,31 @@ describe('msbuild argument assembly', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  // R38-01 (measured): inside the whole-argv response file nobody quotes for us — a plain
+  // space in the temp folder cut the nested `@path` of DevSwitcher's own response file.
+  it('R38-01: a nested response-file path with whitespace is quoted inside the response file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    try {
+      const [file] = msbuildArgv(['p.vcxproj', '@C:\\Users\\John Smith\\Temp\\ctx.rsp', '@C:\\t\\plain.rsp', '/p:M=x\u00A0y'], dir);
+      assert.equal(
+        readFileSync(file.slice(1), 'utf8'),
+        '\uFEFFp.vcxproj\r\n@"C:\\Users\\John Smith\\Temp\\ctx.rsp"\r\n@C:\\t\\plain.rsp\r\n/p:M="x\u00A0y"\r\n',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // R38-05 (measured): the spawner quotes an argument with a plain space or tab, so a temp
+  // folder with one of those and an NBSP is handed to MSBuild whole; only a folder MSBuild
+  // would split that has neither is refused.
+  it('R38-05: only a temp folder with a splitting character and no plain space or tab is refused', () => {
+    assert.match(responseDirProblem('C:\\Temp\\a\u00A0b') ?? '', /U\+00A0/);
+    assert.match(responseDirProblem('C:\\Temp\\a\u3000b') ?? '', /U\+3000/);
+    assert.equal(responseDirProblem('C:\\Users\\John Smith\\a\u00A0b'), undefined, 'a plain space and an NBSP');
+    assert.equal(responseDirProblem('C:\\Temp\\a\tb\u2028c'), undefined, 'a tab and U+2028');
+    assert.equal(responseDirProblem('C:\\Users\\John Smith\\Temp'), undefined);
+    assert.equal(responseDirProblem('C:\\Temp'), undefined);
+  });
   // R36-02 (measured): a temp folder with an NBSP and no plain space cut the `@path` itself
   // (MSB1022 on every retry). It stops before MSBuild, naming the folder and the fix.
   it('R36-02: a temp folder MSBuild cannot be handed stops with the cause, writing nothing', () => {

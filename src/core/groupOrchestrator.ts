@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
-import { describeBuildEventFailure, runBuildEvents } from './buildEvents';
+import { describeBuildEventFailure, runBuildEvents, type BuildEventsResult } from './buildEvents';
 import { DevSwitcherError } from './errors';
+import type { Invocation } from './invocationGate';
 import { describeReadiness } from './readiness';
 import { waitForReadiness } from './readinessProbe';
 import { planGroupExecution, validateGroup } from './runGroupPlan';
@@ -272,11 +273,21 @@ export class GroupOrchestrator {
     if (this.taskRunner.isRunning(projectId)) {
       return { ready: Promise.resolve({ started: true }), terminate: () => {} };
     }
+    // One action per project, shared with the single-project commands through the TaskRunner
+    // (R38-03): a member does not prepare a project a Build, Run, Debug or Clean is still
+    // preparing, and a Stop on the project reaches this member's own invocation. Held until
+    // the member's task (or debugger) started — from then the task lock covers it.
+    let invocation: Invocation | undefined;
     try {
       const project = this.registry.project(projectId);
       if (!project) {
         throw new DevSwitcherError('GROUP_MEMBER_MISSING', `${projectId} is not a project in this workspace.`);
       }
+      invocation = this.taskRunner.invocations.claim(projectId, 'group');
+      if (!invocation) {
+        throw new DevSwitcherError('GROUP_MEMBER_BUSY', `${project.name} is busy with another action — wait for it, or stop it, and start the group again.`);
+      }
+      const own = invocation;
       const adapter = this.registry.adapterFor(project);
       if (!adapter) {
         throw new DevSwitcherError('GROUP_MEMBER_NO_ADAPTER', `No adapter for ${project.name}.`);
@@ -295,10 +306,20 @@ export class GroupOrchestrator {
       // A cancelled start begins nothing more: checked before every step that starts
       // something (pre-build, build, post-build, the run task, the debugger) — not only
       // before the last one, since each await in between can see the cancel (R34-03 · R36-04).
+      // A Stop on the project counts the same as the group's cancel (R38-03).
+      const cancelled = (): boolean => signal.aborted || own.stopped;
       const goOn = (): void => {
-        if (signal.aborted) {
+        if (cancelled()) {
           throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
         }
+      };
+      // A build-event phase that did not succeed: cancelled (between its commands, R38-02),
+      // or a command that failed.
+      const phaseFailed = (phase: 'pre' | 'post', result: Exclude<BuildEventsResult, { ok: true }>): never => {
+        if (result.cancelled === true) {
+          throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
+        }
+        throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure(phase, result)}`);
       };
 
       // Two-stage adapters (CMake) configure with the overlay first (§7.4 / ADR-014).
@@ -312,9 +333,9 @@ export class GroupOrchestrator {
       goOn();
       // Pre-build commands run first, as for an individual Run/Debug (R-5) — a member
       // whose code generation lives there would otherwise start stale.
-      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre');
+      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre', cancelled);
       if (!pre.ok) {
-        throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure('pre', pre)}`);
+        phaseFailed('pre', pre);
       }
       // Compiled members build a runnable/debuggable artifact first; a build failure
       // aborts this member (and therefore its dependents). Run members build when the
@@ -326,6 +347,7 @@ export class GroupOrchestrator {
       if (needsBuild) {
         goOn();
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), projectId);
+        goOn(); // a build stopped by the cancel reports as cancelled, not failed
         if (!build.succeeded) {
           throw new DevSwitcherError(
             'GROUP_MEMBER_BUILD_FAILED',
@@ -337,12 +359,13 @@ export class GroupOrchestrator {
       // A debug member's post-build follows its build, before the debugger starts.
       if (launchDebug && needsBuild) {
         goOn();
-        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post');
+        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', cancelled);
         if (!post.ok) {
-          throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure('post', post)}`);
+          phaseFailed('post', post);
         }
       }
       if (!launchDebug) {
+        goOn(); // no path lookup for a member already cancelled (R38-02)
         // The run path as the member's build left it (VS TargetPath, R32-02/03) — looked up
         // asynchronously, as for an individual Run; a failure names the member.
         try {
@@ -364,7 +387,7 @@ export class GroupOrchestrator {
             return;
           }
           const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post');
-          if (!post.ok) {
+          if (!post.ok && post.cancelled !== true) {
             void vscode.window.showErrorMessage(`DevSwitcher: ${project.name}: ${describeBuildEventFailure('post', post)}`);
           }
         });
@@ -378,11 +401,13 @@ export class GroupOrchestrator {
       };
     } catch (error) {
       // A cancel is the user's own doing — runGroup reports it once; no error per member.
-      if (!signal.aborted) {
+      if (!signal.aborted && invocation?.stopped !== true) {
         const message = error instanceof Error ? error.message : String(error);
         void vscode.window.showErrorMessage(`DevSwitcher: ${message}`);
       }
       throw error;
+    } finally {
+      invocation?.release();
     }
   }
 

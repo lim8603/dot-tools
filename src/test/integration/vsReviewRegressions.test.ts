@@ -763,9 +763,14 @@ describe('VS solution members — follow-up review regressions (session #029)', 
   // R36-02: a temp folder with an NBSP (no plain space) cut the `@path` itself — MSB1022 on
   // every retry. A build that needs a response file now stops first, naming the cause; one
   // through the solution that needs none still builds.
-  it('R36-02: an NBSP temp folder — stops with the cause when a response file is needed, builds when not', async () => {
+  it('R36-02: an NBSP temp folder — stops with the cause when a response file is needed, builds when not', async function () {
     writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
-    const temp = out('t emp');
+    // An NBSP and no plain space anywhere in the path (R38-05: a plain space would make it
+    // passable) — so not under the fixture folder, whose name has one.
+    if (/[ \t]/.test(tmpdir())) {
+      this.skip(); // the system temp folder itself has a space: no such path can be made here
+    }
+    const temp = join(mkdtempSync(join(tmpdir(), 'dsnb-')), 't emp');
     mkdirSync(temp, { recursive: true });
     const s = sel('Debug', tool);
     const nbsp: InvocationConfig = { compiler: { msbuildProperties: ['M=x y'] } };
@@ -808,5 +813,49 @@ describe('VS solution members — follow-up review regressions (session #029)', 
       vsAdapter.createBuildTask(tool, s, { compiler: { msbuildProperties: ['M=x one'] } });
       assert.equal(readdirSync(join(temp, 'devswitcher-vs')).length, 1);
     });
+  });
+
+  // R38-01 / R38-05: a temp folder with a plain space (a user name like "John Smith") — and
+  // one with a plain space and an NBSP — through VS Code's own task spawner. With an NBSP
+  // property the whole argv goes into one response file whose nested `@` path must be quoted.
+  for (const [label, folderName] of [
+    ['a plain space', 't emp'],
+    ['a plain space and an NBSP', 't emp x'],
+  ] as const) {
+    it(`R38-01/05: a temp folder with ${label} — Build, Run path and project Clean succeed`, async () => {
+      writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+      const temp = out(folderName);
+      mkdirSync(temp, { recursive: true });
+      const s = sel('Debug', tool);
+      const nbsp: InvocationConfig = { compiler: { msbuildProperties: ['M=x y'] } };
+      await withTemp(temp, async () => {
+        await vsAdapter.prepareInvocation!(tool, s, nbsp);
+        assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, nbsp)), 0);
+        await vsAdapter.prepareRun!(tool, s, nbsp); // the path lookup: nested context file
+        assert.equal(
+          (vsAdapter.createRunTask(tool, s, nbsp).execution as vscode.ProcessExecution).process.toLowerCase(),
+          out('x64', 'Debug', 'tool.exe').toLowerCase(),
+        );
+        const clean = (await vsAdapter.createCleanTask!(tool, s, nbsp, 'project'))!;
+        assert.equal(argsOf(clean).length, 1, 'the whole argv in one response file');
+        assert.equal(await runToEnd(clean), 0);
+      });
+    });
+  }
+
+  // R38-04: the preview reused the path a finished Run had prepared, though a later Debug
+  // had found a new one for the same selection.
+  it('R38-04: the Run preview shows the latest evaluation, not what a Run prepared', async () => {
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('before'));
+    const s = sel('Debug', odd);
+    await vsAdapter.prepareInvocation!(odd, s, none);
+    await vsAdapter.prepareRun!(odd, s, none); // a Run prepared before.exe (its task not made)
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('after'));
+    vsAdapter.invalidateCache?.(); // a Rescan
+    const debugPath = await vsAdapter.resolveExecutable(odd, s, none); // a Debug looks it up again
+    assert.match(debugPath, /after\.exe$/i);
+    const preview = vsAdapter.createRunTask(odd, s, none, { preview: true });
+    assert.equal((preview.execution as vscode.ProcessExecution).process.toLowerCase(), debugPath.toLowerCase());
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('before'));
   });
 });

@@ -34,28 +34,40 @@ export function createBuildEventTask(
   return task;
 }
 
-/** Outcome of a build-event phase: ok, or the command that failed and how. */
-export type BuildEventsResult = { ok: true } | { ok: false; commandLine: string; exitCode: number | undefined };
+/** Outcome of a build-event phase: ok, the command that failed and how, or cancelled
+ *  (`cancelled()` became true before a command started — nothing failed). */
+export type BuildEventsResult =
+  | { ok: true }
+  | { ok: false; commandLine: string; exitCode: number | undefined; cancelled?: false }
+  | { ok: false; cancelled: true };
 
 /**
  * Run a phase's commands in order on the project's lock, stopping at the first failure.
  * Shared by every flow that builds or runs (Build, Run, Debug, run-group members) so the
  * policy is one place (R-5): pre-build before anything builds or runs; post-build after
  * the flow's build step succeeded (Run: after the program exits successfully).
+ * `cancelled` is checked before every command, so a Stop or a group cancel that lands as
+ * one command finishes starts no further one (R38-02).
  */
 export async function runBuildEvents(
   taskRunner: TaskRunner,
   project: ProjectInfo,
   commands: string[] | undefined,
   phase: BuildEventPhase,
+  cancelled: () => boolean = () => false,
 ): Promise<BuildEventsResult> {
   for (const commandLine of commands ?? []) {
+    if (cancelled()) {
+      return { ok: false, cancelled: true };
+    }
     const result = await taskRunner.run(createBuildEventTask(project, commandLine, phase), project.id);
     if (!result.succeeded) {
-      return { ok: false, commandLine, exitCode: result.exitCode };
+      return cancelled() ? { ok: false, cancelled: true } : { ok: false, commandLine, exitCode: result.exitCode };
     }
   }
-  return { ok: true };
+  // A cancel that landed as the last command finished is still a cancel: what follows the
+  // phase (the build, the run) must not start.
+  return cancelled() ? { ok: false, cancelled: true } : { ok: true };
 }
 
 /** The user-facing message for a failed build-event phase. */
