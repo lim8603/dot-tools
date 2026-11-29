@@ -330,6 +330,16 @@ export class GroupOrchestrator {
           throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure('post', post)}`);
         }
       }
+      if (!launchDebug) {
+        // The run path as the member's build left it (VS TargetPath, R32-02/03) — looked up
+        // asynchronously, as for an individual Run; a failure names the member.
+        try {
+          await adapter.prepareRun?.(project, selection, config);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new DevSwitcherError('GROUP_MEMBER_BLOCKED', `${project.name}: ${message}`);
+        }
+      }
       const startedTask = launchDebug
         ? await this.startDebugMember(project, adapter, selection, config)
         : await this.taskRunner.start(adapter.createRunTask(project, selection, config), projectId);

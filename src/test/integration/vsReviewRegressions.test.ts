@@ -536,6 +536,7 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, none)), 0);
     const built = out('x64', 'Retail', 'tool.exe');
     assert.ok(existsSync(built), 'the build used the new mapping');
+    await vsAdapter.prepareRun!(tool, s, none); // the orchestrator's step after the build (R32-02)
     const run = vsAdapter.createRunTask(tool, s, none);
     assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), built.toLowerCase());
   });
@@ -579,5 +580,54 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     const task = vsAdapter.createBuildTask(tool, s, none);
     assert.ok(argsOf(task).includes('/t:_ReviewApq'), argsOf(task).join(' '));
     assert.equal(await runToEnd(task), 0);
+  });
+
+  // R32-01: an imported value with a line break ended the property inside MSBuild and ran
+  // a target from the path lookup. Every MSBuild call stops on it before MSBuild starts.
+  it('R32-01: a property value with a line break stops every action before MSBuild runs', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    const evil: InvocationConfig = { compiler: { msbuildProperties: ['Marker=x\n-t:Evil', 'Ok=1'] } };
+    const stops = /control characters/;
+    await assert.rejects(() => vsAdapter.prepareInvocation!(tool, s, evil), stops);
+    await assert.rejects(() => vsAdapter.prepareRun!(tool, s, evil), stops);
+    await assert.rejects(() => vsAdapter.resolveExecutable(tool, s, evil), stops);
+    await assert.rejects(() => vsAdapter.createCleanTask!(tool, s, evil, 'project'), stops);
+    await assert.rejects(() => vsAdapter.createCleanTask!(tool, s, evil, 'all'), stops);
+    // The settings-page preview builds the task without running it: the line is left out.
+    const preview = argsOf(vsAdapter.createBuildTask(tool, s, evil));
+    assert.ok(preview.includes('/p:Ok=1'), preview.join(' '));
+    assert.ok(!preview.some((a) => /Marker|Evil/.test(a)), preview.join(' '));
+  });
+
+  // R32-02: the preview's createRunTask ran a synchronous MSBuild evaluation on each new
+  // overlay. Now it reads the cache only; prepareRun evaluates, asynchronously.
+  it('R32-02: createRunTask never evaluates; prepareRun does, and the run task then has the path', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Release', tool);
+    const fresh: InvocationConfig = { compiler: { msbuildProperties: [`Fresh=${Date.now()}`] } };
+    await vsAdapter.prepareInvocation!(tool, s, none); // a different overlay: no cache entry for `fresh`
+    assert.throws(() => vsAdapter.createRunTask(tool, s, fresh), /No built executable path/);
+    await vsAdapter.prepareRun!(tool, s, fresh);
+    const run = vsAdapter.createRunTask(tool, s, fresh);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), out('x64', 'Retail', 'tool.exe').toLowerCase());
+  });
+
+  // R32-03: a watcher/Rescan clearing the caches during a build left Run reporting "no
+  // executable" (the sync path could not find MSBuild again) and the build task with a
+  // bare `msbuild`.
+  it('R32-03: caches cleared mid-build — the build keeps MSBuild, Run re-probes and finds the path', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    await vsAdapter.prepareInvocation!(tool, s, none);
+    vsAdapter.invalidateCache?.(); // the watcher, during the pre-build event
+    const build = vsAdapter.createBuildTask(tool, s, none);
+    const msbuild = (build.execution as vscode.ProcessExecution).process;
+    assert.match(msbuild, /MSBuild\.exe$/i, 'the MSBuild found before, not a bare msbuild');
+    assert.equal(await runToEnd(build), 0);
+    vsAdapter.invalidateCache?.(); // and again after the build
+    await vsAdapter.prepareRun!(tool, s, none);
+    const run = vsAdapter.createRunTask(tool, s, none);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), out('x64', 'Debug', 'tool.exe').toLowerCase());
   });
 });

@@ -207,14 +207,27 @@ const XML_ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos
  *  replacements decoded the `&` a reference produced a second time). */
 function xmlDecode(value: string): string {
   return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|quot|apos|amp);/g, (whole, ref: string) => {
-    if (ref.startsWith('#x') || ref.startsWith('#X')) {
-      return String.fromCodePoint(parseInt(ref.slice(2), 16));
-    }
     if (ref.startsWith('#')) {
-      return String.fromCodePoint(parseInt(ref.slice(1), 10));
+      const code = ref.startsWith('#x') ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+      // A reference to no XML character (past U+10FFFF, NUL, a surrogate, U+FFFE/FFFF) is
+      // left as written, like `&#xZZ;`: String.fromCodePoint threw RangeError on the first,
+      // and the scan lost every VS project for one bad file (R32-04).
+      return isXmlChar(code) ? String.fromCodePoint(code) : whole;
     }
     return XML_ENTITIES[ref] ?? whole;
   });
+}
+
+/** XML 1.0's `Char` production — the characters a character reference may name. */
+function isXmlChar(code: number): boolean {
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  );
 }
 
 /**
@@ -247,7 +260,15 @@ function stripXmlNoise(content: string): string {
 /** Parse a `.sln` or `.slnx` into the model ADR-026 needs. Oddly-shaped files degrade to
  *  fewer members (a member not found here keeps the direct project build). */
 export function parseSolution(content: string, kind: SolutionKind): SolutionModel {
-  return kind === 'sln' ? parseSln(content) : parseSlnx(content);
+  // Never throws: one solution DevSwitcher cannot read must not take the scan down with it
+  // — the registry drops an adapter's whole result on an exception, which emptied every VS
+  // project for one bad `.slnx` (R32-04). An unreadable solution reads as one with no
+  // members: its projects then stand alone, as for a solution file we cannot parse at all.
+  try {
+    return kind === 'sln' ? parseSln(content) : parseSlnx(content);
+  } catch {
+    return { kind, configurations: [], platforms: [], pairs: [], members: [] };
+  }
 }
 
 function parseSln(content: string): SolutionModel {

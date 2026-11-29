@@ -1,11 +1,12 @@
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   VsBridge,
   type VsExec,
   classifyVsManifests,
+  describePropertyLine,
   describeVcxprojType,
   filterGeneratedManifests,
   isLibraryVcxproj,
@@ -346,12 +347,58 @@ describe('msbuild argument assembly', () => {
   // R30-01 / R30-09: a line that is not Name=Value with a valid name never reaches MSBuild
   // — an imported `@file` would otherwise be a response file of arbitrary switches.
   it('R30-01/09: only valid Name=Value lines pass; the rest are named for the adapter to stop on', () => {
-    const lines = ['@C:\\evil.rsp', 'Configuration', '=x', '1A=2', 'A B=1', '-t:Evil', 'Ok=1', '/p:_X.y-z=2', '@A=1'];
-    assert.deepEqual(userMsbuildProperties(lines), ['Ok=1', '_X.y-z=2']);
+    const lines = ['@C:\\evil.rsp', 'Configuration', '=x', '1A=2', 'A B=1', '-t:Evil', 'Ok=1', '/p:_X-y_z=2', '@A=1'];
+    assert.deepEqual(userMsbuildProperties(lines), ['Ok=1', '_X-y_z=2']);
     assert.deepEqual(invalidMsbuildProperties(lines), ['@C:\\evil.rsp', 'Configuration', '=x', '1A=2', 'A B=1', '-t:Evil', '@A=1']);
     assert.deepEqual(invalidMsbuildProperties(['A=1', '  ', 'B=2']), []);
     // A bare Configuration line is not silently dropped from the member path either.
     assert.deepEqual(memberUserProperties(userMsbuildProperties(['Configuration', 'A=1'])), ['A=1']);
+  });
+  // R32-01 (measured on MSBuild 18.12): CR, LF, CRLF, VT and FF inside an argument end it —
+  // an imported value `x<LF>-t:Evil` ran the Evil target from the path lookup. Typing cannot
+  // put one in a line; an imported profile can. Any control character makes the line invalid.
+  it('R32-01: a control character anywhere in the line makes it invalid', () => {
+    const lines = ['A=x\n-t:Evil', 'B=x\r\n/t:Evil', 'C=x\vy', 'D=x\fy', 'E=x\ty', 'F=x\u0000', 'G=x\u007F', 'H=x%0Ay'];
+    assert.deepEqual(userMsbuildProperties(lines), ['H=x%0Ay'], 'only the %XX-escaped line passes');
+    assert.equal(invalidMsbuildProperties(lines).length, 7);
+    assert.equal(describePropertyLine('A=x\r\n-t:Evil\u000B'), 'A=x\\r\\n-t:Evil\\x0B');
+  });
+  // R32-06 (measured on MSBuild 18.12): `A.B` is refused with MSB4177; `A-B` and `A_B` pass.
+  it('R32-06: a property name with "." is invalid, as MSBuild treats it', () => {
+    assert.deepEqual(userMsbuildProperties(['A.B=1', 'A-B=1', 'A_B=1', '한글=1', 'é=1']), ['A-B=1', 'A_B=1']);
+    assert.deepEqual(invalidMsbuildProperties(['A.B=1', 'A-B=1', 'A_B=1', '한글=1', 'é=1']), ['A.B=1', '한글=1', 'é=1']);
+  });
+  // R32-05: a write that fails part-way (ENOSPC) left its temp file, and so did a killed
+  // process; the next write neither reused nor removed it.
+  it('R32-05: a failed write leaves no temp file; abandoned temp files are swept, fresh ones kept', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    const fs = require('node:fs') as typeof import('node:fs');
+    const realWrite = fs.writeFileSync;
+    try {
+      fs.writeFileSync = ((path: string, data: string, options: unknown) => {
+        realWrite(path, String(data).slice(0, 3), options as 'utf8'); // part of it lands
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }) as typeof fs.writeFileSync;
+      assert.throws(() => responseFile(['A=1'], dir), /ENOSPC/);
+      fs.writeFileSync = realWrite;
+      assert.deepEqual(readdirSync(dir), [], 'the partial temp file was removed');
+
+      const hash = 'a'.repeat(40);
+      const old = join(dir, `ctx-${hash}.rsp.1.dead.tmp`);
+      const fresh = join(dir, `ctx-${hash}.rsp.2.live.tmp`);
+      const other = join(dir, 'someone-else.tmp');
+      for (const file of [old, fresh, other]) {
+        writeFileSync(file, 'x');
+      }
+      const longAgo = Date.now() / 1000 - 3600;
+      utimesSync(old, longAgo, longAgo);
+      utimesSync(other, longAgo, longAgo);
+      const written = responseFile(['A=1'], dir);
+      assert.deepEqual(readdirSync(dir).sort(), [basename(fresh), basename(written), basename(other)].sort());
+    } finally {
+      fs.writeFileSync = realWrite;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   // R30-04: a half-written or empty leftover under the final name is replaced, not reused.
   it('R30-04: an existing response file is reused only when complete', () => {
@@ -502,5 +549,15 @@ describe('VsBridge (exec-injected)', () => {
     assert.equal(bridge.peekTargetPath('a.vcxproj', 'Debug', 'x64'), undefined);
     await bridge.checkToolchain();
     assert.equal(probes, 2); // re-probed after invalidation
+  });
+
+  // R32-03: a watcher/Rescan clearing the probe between prepareInvocation and the build task
+  // left the task with a bare `msbuild`, which resolves only in a developer prompt.
+  it('R32-03: the build task keeps the MSBuild found last after invalidateCache', async () => {
+    const bridge = new VsBridge(exeAt('C:\\VS\\MSBuild\\Bin\\MSBuild.exe', 'C:\\out\\app.exe'), 'C:\\Installer\\vswhere.exe');
+    assert.equal(bridge.peekMsbuild(), 'msbuild', 'nothing found yet');
+    await bridge.checkToolchain();
+    bridge.invalidateCache();
+    assert.equal(bridge.peekMsbuild(), 'C:\\VS\\MSBuild\\Bin\\MSBuild.exe');
   });
 });

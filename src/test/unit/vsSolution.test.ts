@@ -269,6 +269,16 @@ describe('vsSolution — review regressions (session #026)', () => {
     );
     assert.deepEqual(model.members.map((m) => m.path), ['foo&amp;.vcxproj', 'a&lt;bAB".vcxproj']);
   });
+  // R32-04: String.fromCodePoint threw RangeError past U+10FFFF, and one bad .slnx emptied
+  // the whole VS scan. A reference to no XML character stays as written, like `&#xZZ;`.
+  it('R32-04: a character reference to no XML character is left as written, never thrown', () => {
+    const refs = ['&#x110000;', '&#99999999999;', '&#0;', '&#xD800;', '&#xFFFE;', '&#xZZ;'];
+    const model = parseSolution(`<Solution>${refs.map((r) => `<Project Path="a${r}.vcxproj" />`).join('')}</Solution>`, 'slnx');
+    assert.deepEqual(model.members.map((m) => m.path), refs.map((r) => `a${r}.vcxproj`));
+    // The edges of the valid ranges still decode.
+    const edges = parseSolution('<Solution><Project Path="&#x9;&#x10FFFF;&#xE000;.vcxproj" /></Solution>', 'slnx');
+    assert.equal(edges.members[0].path, '\t\u{10FFFF}.vcxproj');
+  });
   it('R28-04: an attribute name inside another attribute\'s value is not an attribute', () => {
     const model = parseSolution(
       [

@@ -19,6 +19,7 @@ import {
   VsBridge,
   VsManifestEntry,
   classifyVsManifests,
+  describePropertyLine,
   describeVcxprojType,
   effectiveConfiguration,
   filterGeneratedManifests,
@@ -405,7 +406,10 @@ function assertValidUserProperties(config: InvocationConfig): void {
   if (invalid.length > 0) {
     throw new DevSwitcherError(
       'VS_INVALID_PROPERTY',
-      `MSBuild properties must be Name=Value, one per line — fix ${invalid.map((line) => `'${line}'`).join(', ')} on the settings page.`,
+      'MSBuild properties must be Name=Value, one per line, with a name of letters, digits, _ and - ' +
+        `and no line breaks or other control characters (write %0A) — fix ${invalid
+          .map((line) => `'${describePropertyLine(line)}'`)
+          .join(', ')} on the settings page.`,
     );
   }
 }
@@ -704,25 +708,20 @@ export const vsAdapter: LanguageAdapter = {
   // guessing DD-05 forbids, and the cost of guessing wrong is a deleted directory. Clean
   // covers the real need; deleting a VS build tree stays a manual job.
 
-  /** Run task: execute the evaluated TargetPath directly. The path comes from the warm
-   *  eval cache (prepareInvocation ran; the orchestrator built first via runRequiresBuild). */
+  /**
+   * Run task: execute the evaluated TargetPath directly. The path comes from the eval cache
+   * only — prepareRun evaluated it just before, after the build and its pre-build events, so
+   * it is the context the build used (R30-03). This never runs MSBuild: it is synchronous,
+   * and the settings-page preview calls it on every edit (R32-02); a preview shows a run
+   * line only for a context an action already evaluated.
+   */
   createRunTask(project, sel, config) {
     if (isSolution(project)) {
       // Unreachable through Run (validateAction vetoes first); guards the command preview.
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
     const call = evalCall(project, sel, config);
-    // The warm value from prepareInvocation, or — when a pre-build event changed the context
-    // since (R30-03) — the same evaluation now, synchronously, so Run follows what the
-    // build just used. A failure here reads as "no path" below.
-    let exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
-    if (exe === undefined) {
-      try {
-        exe = bridge.evalTargetPathSync(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
-      } catch {
-        exe = undefined;
-      }
-    }
+    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
     if (!exe) {
       throw new DevSwitcherError(
         'EXECUTABLE_NOT_FOUND',
@@ -800,6 +799,18 @@ export const vsAdapter: LanguageAdapter = {
     }
   },
 
+  /**
+   * Evaluate the binary's path right before the run task is made (R32-02 · R32-03): after
+   * the build and its pre-build events, so a solution a pre-build event saved is the one
+   * evaluated (R30-03), and asynchronously, so a cache miss never blocks the extension
+   * host. A watcher or Rescan that cleared the caches during the build costs a fresh MSBuild
+   * probe here, not a false "no executable". A real failure (MSBuild gone, MSBuild older
+   * than 17.8) surfaces as itself.
+   */
+  async prepareRun(project, sel, config) {
+    await this.resolveExecutable(project, sel, config);
+  },
+
   /** Solutions build everything but never run/debug; library projects build only (ADR-019
    *  — the Visual Studio behaviour). The orchestrator toasts the returned reason — kept
    *  short: info toasts render one line and truncate (F5 feedback, session #017). */
@@ -821,6 +832,7 @@ export const vsAdapter: LanguageAdapter = {
     if (isSolution(project)) {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`); // E6
     }
+    assertValidUserProperties(config); // an evaluation is an MSBuild call too (R32-01)
     await memberContext(project); // warm the solution model for evalCall
     const call = evalCall(project, sel, config);
     const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);

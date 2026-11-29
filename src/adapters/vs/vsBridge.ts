@@ -1,6 +1,6 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DevSwitcherError } from '../../core/errors';
@@ -293,6 +293,13 @@ export function solutionProperties(solutionPath: string): string[] {
  * response file separates arguments on it (measured on MSBuild 18.12: a 60,000-character
  * `%20`/`%3B`/`%22`-escaped value arrives intact). The file is named by its content, so
  * the same context reuses it and the TargetPath cache key stays stable.
+ *
+ * Lifetime (R32-07): DevSwitcher never deletes a finished file; each task or evaluation
+ * that needs one calls this right before MSBuild starts, which checks the file's content
+ * and rewrites it when it is gone or changed. What remains is the moment between that check
+ * and MSBuild opening the file: something deleting the temp folder exactly then makes that
+ * one call fail with MSB1022 (MSBuild names the missing file), and the next action writes it
+ * again. A file outside the temp folder would not remove that moment, only move it.
  */
 export function responseFile(properties: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string {
   // UTF-8 *with* BOM: without one, MSBuild on a Korean-locale Windows reads the file in the
@@ -308,9 +315,12 @@ export function responseFile(properties: readonly string[], dir: string = join(t
   // write a private temp file, then rename it into place. A rename that loses a race to an
   // identical file is fine; anything else surfaces to the caller.
   mkdirSync(dir, { recursive: true });
+  removeStaleTemps(dir);
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  writeFileSync(temp, text, 'utf8');
   try {
+    // The write is inside the try too: a write that fails part-way (a full disk) must not
+    // leave its partial temp file behind (R32-05).
+    writeFileSync(temp, text, 'utf8');
     renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });
@@ -319,6 +329,36 @@ export function responseFile(properties: readonly string[], dir: string = join(t
     }
   }
   return file;
+}
+
+/** How old a leftover temp file must be before it is taken for abandoned — far longer than
+ *  any write, so another window's write in progress is never removed. */
+const STALE_TEMP_MS = 10 * 60 * 1000;
+
+/**
+ * Remove temp files a write never renamed into place — a process killed mid-write (R32-05).
+ * Best-effort: a file another process removes first, or one that cannot be read, is skipped.
+ */
+function removeStaleTemps(dir: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - STALE_TEMP_MS;
+  for (const name of names) {
+    if (!/^ctx-[0-9a-f]{40}\.rsp\..+\.tmp$/.test(name)) {
+      continue;
+    }
+    try {
+      if (statSync(join(dir, name)).mtimeMs < cutoff) {
+        rmSync(join(dir, name), { force: true });
+      }
+    } catch {
+      // gone already, or not ours to touch
+    }
+  }
 }
 
 function readIfExists(file: string): string | undefined {
@@ -449,11 +489,30 @@ function userPropertyLines(value: unknown): string[] {
     .filter((item) => item.length > 0);
 }
 
-/** MSBuild's property-name rule (an XML element name: a letter or `_`, then letters,
- *  digits, `_`, `-`, `.`), followed by `=`. */
+/**
+ * `Name=Value` that MSBuild takes as exactly one property:
+ * - the name follows MSBuild's own rule — a letter or `_`, then letters, digits, `_`, `-`.
+ *   A `.` is not allowed: MSBuild refuses `A.B` with MSB4177 (R32-06, measured on 18.12),
+ *   so it is stopped here with the other invalid lines instead of failing inside MSBuild.
+ * - no control character anywhere in the line. MSBuild splits its command line on a line
+ *   break, VT or FF inside an argument (measured: CR, LF, CRLF, VT, FF), so an imported
+ *   value carrying one would end the property and start a new switch or target (R32-01).
+ *   A typed line cannot hold one; an imported profile can. A value that really needs one
+ *   writes MSBuild's escape (`%0A`, `%09`).
+ */
 function validProperty(line: string): boolean {
   const idx = line.indexOf('=');
-  return idx > 0 && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(line.slice(0, idx).trim());
+  return idx > 0 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(line.slice(0, idx).trim()) && !/[\x00-\x1F\x7F]/.test(line);
+}
+
+/** A settings-page line as it can be shown in a message: control characters as `\n`-style
+ *  escapes, so a line break inside an imported value is visible rather than splitting the
+ *  message (R32-01). */
+export function describePropertyLine(line: string): string {
+  return line.replace(/[\x00-\x1F\x7F]/g, (c) => {
+    const named: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+    return named[c] ?? `\\x${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+  });
 }
 
 /** Build args: `MSBuild <sln|vcxproj> /p:Configuration=… /p:Platform=… [@rsp…] [/p:Name=Value…] [/t:…] /m /nologo`.
@@ -553,22 +612,6 @@ export const defaultExec: VsExec = (command, args, options) =>
     );
   });
 
-/** Synchronous VsExec (the run-task fallback, R30-03): `spawnSync`, no shell (NFR-002). */
-export type VsExecSync = (command: string, args: string[], options: { cwd?: string }) => ExecResult;
-
-export const defaultExecSync: VsExecSync = (command, args, options) => {
-  const result = spawnSync(command, args, {
-    cwd: options.cwd,
-    encoding: 'utf8',
-    maxBuffer: MAX_OUTPUT_BYTES,
-    windowsHide: true,
-  });
-  if (result.error) {
-    throw new DevSwitcherError('VS_EXEC_FAILED', `Failed to run "${command}".`, result.error);
-  }
-  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 1 };
-};
-
 /** vswhere's fixed install location (documented stable path, VS 15.2+). */
 export function defaultVswherePath(): string {
   const programFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
@@ -590,14 +633,14 @@ export interface VsToolchainStatus {
  */
 export class VsBridge {
   private readonly exec: VsExec;
-  private readonly execSync: VsExecSync;
   private readonly vswherePath: string;
   private msbuild: VsToolchainStatus | undefined; // undefined = unprobed
+  /** The MSBuild the last successful probe found — kept across invalidateCache (R32-03). */
+  private lastMsbuild: string | undefined;
   private readonly targetPathCache = new Map<string, string | undefined>();
 
-  constructor(exec: VsExec = defaultExec, vswherePath: string = defaultVswherePath(), execSync: VsExecSync = defaultExecSync) {
+  constructor(exec: VsExec = defaultExec, vswherePath: string = defaultVswherePath()) {
     this.exec = exec;
-    this.execSync = execSync;
     this.vswherePath = vswherePath;
   }
 
@@ -605,14 +648,23 @@ export class VsBridge {
   async checkToolchain(): Promise<VsToolchainStatus> {
     if (this.msbuild === undefined) {
       this.msbuild = await this.probeMsbuild();
+      if (this.msbuild.ok && this.msbuild.msbuild) {
+        this.lastMsbuild = this.msbuild.msbuild;
+      }
     }
     return this.msbuild;
   }
 
-  /** Sync peek of the located MSBuild — for the synchronous build-task assembly
-   *  (prepareInvocation probes first). 'msbuild' PATH fallback when unprobed. */
+  /**
+   * Sync peek of the located MSBuild — for the synchronous build-task assembly
+   * (prepareInvocation probes first). A watcher or Rescan can clear the probe between
+   * prepareInvocation and the task (a pre-build event writing a manifest): the task then
+   * uses the MSBuild found last, not a bare `msbuild` that resolves only in a developer
+   * prompt (R32-03). The next prepareInvocation probes again, so a newly installed VS is
+   * still found. 'msbuild' only when nothing was ever found.
+   */
   peekMsbuild(): string {
-    return this.msbuild?.msbuild ?? 'msbuild';
+    return this.msbuild?.msbuild ?? this.lastMsbuild ?? 'msbuild';
   }
 
   /**
@@ -638,29 +690,9 @@ export class VsBridge {
     return this.storeTargetPath(key, vcxprojPath, result);
   }
 
-  /**
-   * evalTargetPath, synchronously — for the synchronous run-task assembly when the context
-   * changed after prepareInvocation warmed the cache (R30-03: a pre-build event saved the
-   * solution with a new mapping; the build used it, the path lookup must too). Blocks while
-   * MSBuild evaluates, so it is only the cache-miss fallback; MSBuild must already be located.
-   */
-  evalTargetPathSync(
-    vcxprojPath: string,
-    configuration: string,
-    platform: string,
-    properties: readonly string[] = [],
-    responseFiles: readonly string[] = [],
-  ): string | undefined {
-    const key = this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles);
-    if (this.targetPathCache.has(key)) {
-      return this.targetPathCache.get(key);
-    }
-    const msbuild = this.msbuildFor(this.msbuild ?? { ok: false });
-    const result = this.execSync(msbuild, targetPathArgs(vcxprojPath, configuration, platform, properties, responseFiles), {});
-    return this.storeTargetPath(key, vcxprojPath, result);
-  }
-
-  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareInvocation warmed it). */
+  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareRun warmed it). Never
+   *  runs MSBuild — the settings-page preview reads only what an action already evaluated
+   *  (R32-02). */
   peekTargetPath(
     vcxprojPath: string,
     configuration: string,

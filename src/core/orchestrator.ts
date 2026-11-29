@@ -950,6 +950,17 @@ export class Orchestrator {
           return;
         }
       }
+      // The run path may depend on what the build just used (VS TargetPath, R32-02/03):
+      // the adapter looks it up now, asynchronously, and the sync run task reads it.
+      if (action === 'run' && adapter.prepareRun) {
+        try {
+          await adapter.prepareRun(project, selection, config);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          void vscode.window.showErrorMessage(`DevSwitcher: run preparation failed — ${message}`);
+          return;
+        }
+      }
       // Task built after prepareInvocation so a sync run task (CMake) can read the warm cache.
       const task =
         action === 'build'

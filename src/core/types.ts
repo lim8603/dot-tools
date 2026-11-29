@@ -443,6 +443,17 @@ export interface LanguageAdapter {
   prepareInvocation?(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<void>;
 
   /**
+   * Optional async step right before `createRunTask` — after prepareInvocation, the
+   * pre-build events and the build that runRequiresBuild asks for. Lets an adapter whose
+   * run path depends on the build's context look it up then, asynchronously, so the
+   * synchronous createRunTask only reads a cache (the settings-page preview calls it on
+   * every edit). The Visual Studio adapter evaluates TargetPath here (R32-02 · R32-03).
+   * Throws (DevSwitcherError) on failure → the orchestrator aborts the run with that error.
+   * Run Group members (non-debug) get the same call. (interface_contract §4)
+   */
+  prepareRun?(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<void>;
+
+  /**
    * Optional pre-flight veto for run/debug (ADR-019). Returns a user-facing reason when
    * the action cannot apply to the current selection — CMake returns one when the picked
    * target is a library ("build-only", the Visual Studio behaviour) — and undefined to
