@@ -3,9 +3,9 @@ import * as vscode from 'vscode';
 import type { AdapterRegistry } from './adapterRegistry';
 import type { StateStore } from './stateStore';
 import type { Invocation } from './invocationGate';
-import { launchDebugSession } from './debugLaunch';
+import { launchDebugSession, launchedProjectOf } from './debugLaunch';
 import type { TaskRunner } from './taskRunner';
-import type { BuildTreeDir, ChipValue, CleanScope, DiagnosticItem, DiagnosticResolution, InvocationConfig, LanguageAdapter, NewProjectTarget, ProjectFile, ProjectInfo, Selection } from './types';
+import type { BuildTreeDir, ChipValue, CleanScope, DiagnosticItem, DiagnosticResolution, InvocationConfig, LanguageAdapter, NewProjectTarget, ProjectFile, ProjectInfo, Selection, TaskResult } from './types';
 import type { StatusBarController } from '../ui/statusBar';
 import { orderByHierarchy, visibleInSwitcher } from './projectTree';
 import { pickChipValue } from '../ui/picks';
@@ -539,6 +539,28 @@ export class Orchestrator {
     await this.refresh();
   }
 
+  /**
+   * Run the project's program and report it as running exactly while its process lives
+   * (R44-02 · R44-05): from the spawn — not from the request, so a run group does not skip
+   * a member whose process has not started — to the exit, not to the end of the post-build
+   * that follows, which the invocation still holds the project for (ADR-027).
+   */
+  private async runProgram(invocation: Invocation, task: vscode.Task, project: ProjectInfo): Promise<TaskResult> {
+    const started = await this.taskRunner.start(task, project.id);
+    let ended = false;
+    void started.ready.then((ready) => {
+      if (ready.started && !ended) {
+        invocation.markRunning();
+      }
+    });
+    try {
+      return await started.done;
+    } finally {
+      ended = true;
+      invocation.markIdle();
+    }
+  }
+
   /** Delete one build tree outright (deleteBuildTree). Its own method so a test can watch a
    *  deletion in progress — VS Code's `workspace.fs` cannot be replaced (R40-01). */
   private async removeDirectory(dir: string): Promise<void> {
@@ -622,6 +644,13 @@ export class Orchestrator {
   /** The scanned project a debug session belongs to — by exact config name (`Debug <name>`,
    *  every adapter's naming) first, else any `Debug …` session in a project's folder. */
   private projectForDebugSession(session: vscode.DebugSession): ProjectInfo | undefined {
+    // A session DevSwitcher launched carries its own tag — that names the project exactly,
+    // whatever the session is called (R44-01). The name rules below stay for sessions
+    // started some other way.
+    const launched = launchedProjectOf(session);
+    if (launched !== undefined) {
+      return this.registry.project(launched);
+    }
     const projects = this.registry.getProjects();
     const byName = projects.find((p) => session.name === `Debug ${p.name}`);
     if (byName) {
@@ -755,7 +784,10 @@ export class Orchestrator {
       if (session) {
         invocation.markRunning();
         handedOver = true;
-        void session.done.finally(() => invocation.release());
+        void session.done.finally(() => {
+          invocation.markIdle();
+          invocation.release();
+        });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1050,17 +1082,12 @@ export class Orchestrator {
       if (invocation.stopped) {
         return;
       }
-      // The program runs under this action from here: a run group skips the project as
-      // running (R40-04). A Build is not a program — a group meeting it stops as busy.
-      if (action === 'run') {
-        invocation.markRunning();
-      }
       // Task built after prepareInvocation so a sync run task (CMake) can read the warm cache.
       const task =
         action === 'build'
           ? adapter.createBuildTask(project, selection, config)
           : adapter.createRunTask(project, selection, config);
-      const result = await this.taskRunner.run(task, project.id);
+      const result = action === 'build' ? await this.taskRunner.run(task, project.id) : await this.runProgram(invocation, task, project);
       if (!result.succeeded) {
         // A user-initiated stop (devSwitcher.stop) ends the task as "not succeeded"; that is
         // not a failure, so skip the error toast for it.

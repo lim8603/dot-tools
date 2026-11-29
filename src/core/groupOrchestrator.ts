@@ -395,19 +395,42 @@ export class GroupOrchestrator {
       const startedTask = launchDebug
         ? await this.startDebugMember(project, adapter, selection, config, goOn)
         : await this.taskRunner.start(adapter.createRunTask(project, selection, config), projectId);
-      tracked.push(startedTask);
-      // From here the member's program runs: other groups skip it as ready (R40-04), and the
-      // member keeps the project until the program — and a run member's post-build after it
-      // — is over (R40-05 · R40-06), so nothing else starts on the project in between.
-      own.markRunning();
+      // The group's own handle on the program: a teardown (the group's Stop / Stop All, or a
+      // failed start) marks it, so a program the group stopped gets no post-build even when
+      // it exits with 0 (R44-04).
+      let stoppedByGroup = false;
+      const handle: StartedTask = {
+        lockKey: startedTask.lockKey,
+        ready: startedTask.ready,
+        done: startedTask.done,
+        terminate: () => {
+          stoppedByGroup = true;
+          startedTask.terminate();
+        },
+      };
+      tracked.push(handle);
+      // The member keeps the project until the program — and a run member's post-build after
+      // it — is over (R40-05 · R40-06), so nothing else starts on the project in between.
+      // It reports the program as running only while it runs (R44-02 · R44-05): from the
+      // spawn, not the request, to the exit — another group skips it as ready only then, and
+      // finds it busy before the spawn and during the post-build.
       handedOver = true;
+      let ended = false;
+      void startedTask.ready.then((ready) => {
+        if (ready.started && !ended) {
+          own.markRunning();
+        }
+      });
       void (async () => {
         try {
           const result = await startedTask.done;
+          ended = true;
+          own.markIdle();
           // A run member's post-build runs after it exits successfully, as an individual
           // Run's — still under the member's claim, so no new action interleaves with it.
-          if (!launchDebug && result.succeeded && (config.postBuild ?? []).length > 0) {
-            const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', () => own.stopped);
+          const wanted = !launchDebug && result.succeeded && !stoppedByGroup && !own.stopped;
+          if (wanted && (config.postBuild ?? []).length > 0) {
+            const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', () => own.stopped || stoppedByGroup);
             if (!post.ok && post.cancelled !== true) {
               void vscode.window.showErrorMessage(`DevSwitcher: ${project.name}: ${describeBuildEventFailure('post', post)}`);
             }
@@ -417,11 +440,11 @@ export class GroupOrchestrator {
         }
       })();
       // Prune when the member exits on its own (crash / one-shot) so `running` reflects reality.
-      void startedTask.done.then(() => this.prune(group.id, tracked, startedTask));
+      void startedTask.done.then(() => this.prune(group.id, tracked, handle));
 
       return {
         ready: this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report),
-        terminate: () => startedTask.terminate(),
+        terminate: () => handle.terminate(),
       };
     } catch (error) {
       // A member the user stopped (Stop on the active project) is reported by runGroup as a

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { AdapterRegistry } from '../../core/adapterRegistry';
+import { launchDebugSession } from '../../core/debugLaunch';
 import { GroupOrchestrator } from '../../core/groupOrchestrator';
 import { Orchestrator } from '../../core/orchestrator';
 import { StateStore } from '../../core/stateStore';
@@ -53,6 +54,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   let buildMs = 0; // how long a build task runs (R40-02)
   let runMs = 0; // how long a run task runs (R40-04)
   let debugMs = 0; // how long the debuggee runs (R40-05)
+  const debugMsFor = new Map<string, number>(); // per project (R44-01)
   let trees: string[] = []; // the build trees Delete Build Tree offers (R40-01)
   const arm = (name: Step | undefined): void => {
     calls.length = 0;
@@ -62,6 +64,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     buildMs = 0;
     runMs = 0;
     debugMs = 0;
+    debugMsFor.clear();
   };
   const until = async (done: () => boolean): Promise<void> => {
     const end = Date.now() + 10000;
@@ -133,11 +136,12 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
       prepareRun: () => step('prepareRun'),
       createBuildTask: () => task('build'),
       createRunTask: () => task('run'),
-      createDebugConfig: async () => {
+      createDebugConfig: async (p) => {
         await step('createDebugConfig');
         // VS Code's built-in js-debug: a debugger that starts runs the debuggee, which
         // writes the marker.
-        return { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(debugMs)] };
+        // Every project's session is called `Debug svc`: one name for two launches (R44-01).
+        return { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(debugMsFor.get(p.id) ?? debugMs)] };
       },
       resolveExecutable: async () => 'x',
       createProject: () => ({ kind: 'files', files: [] }),
@@ -383,7 +387,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     runMs = 1500;
     const run = o.run();
-    await until(() => calls.includes('run'));
+    await until(() => runner.invocations.current(project.id)?.running === true); // spawned (R44-05)
     const skipped = await starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
     assert.deepEqual(await skipped.ready, { started: true });
     assert.deepEqual(calls.filter((c) => c === 'prepareInvocation').length, 1, `the skipped member prepared nothing: ${calls.join(', ')}`);
@@ -435,6 +439,9 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     // the run's exit and the post-build, and between post-build commands. (The command's own
     // task lock alone would turn the Build below away too; the claim is what is new.)
     assert.equal(runner.invocations.current(post.id)?.kind, 'group', 'held by the member through its post-build');
+    // R44-02: the program has exited â€” nothing to depend on: another group finds it busy.
+    assert.equal(runner.invocations.current(post.id)?.running, false, 'not running during the post-build');
+    await assert.rejects(starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {}), /busy/);
     await store.setActiveProject('fake:post');
     try {
       calls.length = 0;
@@ -444,5 +451,57 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     } finally {
       await store.setActiveProject('fake:svc');
     }
+  });
+  // R44-02: a single Run kept reporting its program as running through its post-build.
+  it('R44-02: a single Run is running while its program lives, not through its post-build', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    await store.setActiveProject('fake:post');
+    try {
+      const run = o.run();
+      await until(() => said().includes('post1')); // the program exited; the post-build runs
+      assert.equal(runner.invocations.current(post.id)?.running, false, 'not running during the post-build');
+      await assert.rejects(starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {}), /busy/);
+      await run;
+    } finally {
+      await store.setActiveProject('fake:svc');
+    }
+  });
+
+  // R44-01: sessions were matched by name. Two launches of one name â€” the first session to
+  // end released both projects. Each launch now finds its own session by a tag of its own.
+  it('R44-01: two debug sessions of one name â€” the first to end releases only its own project', async () => {
+    arm(undefined);
+    debugMsFor.set(project.id, 300);
+    debugMsFor.set(pre.id, 4000);
+    const runner = new TaskRunner();
+    const debugGroup = (member: ProjectInfo): RunGroup => ({ id: 'group:d', name: 'd', members: [{ projectId: member.id, dependsOn: [], debug: true }] });
+    const groups = new GroupOrchestrator(registry, store, runner);
+    await Promise.all([
+      starter(groups)(project.id, debugGroup(project), [], new AbortController().signal, () => {}),
+      starter(groups)(pre.id, debugGroup(pre), [], new AbortController().signal, () => {}),
+    ]);
+    await until(() => runner.invocations.current(project.id) === undefined); // the short session ended
+    assert.equal(runner.invocations.current(pre.id)?.running, true, 'the long session still holds its project');
+    await until(() => runner.invocations.current(pre.id) === undefined);
+  });
+
+  // R44-01, the tight case: both launches waiting for their session at once â€” a match by
+  // name gave both the first session to start, so both "ended" with it.
+  it('R44-01: two launches of one name waiting together â€” each ends with its own session', async () => {
+    arm(undefined);
+    const config = (ms: number): vscode.DebugConfiguration => ({ type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(ms)] });
+    const [short, long] = await Promise.all([launchDebugSession(project, config(300)), launchDebugSession(pre, config(4000))]);
+    assert.ok(short && long, 'both debuggers started');
+    let longEnded = false;
+    void long.done.then(() => {
+      longEnded = true;
+    });
+    await short.done;
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(longEnded, false, 'the long session did not end with the short one');
+    await long.done;
   });
 });

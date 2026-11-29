@@ -33,6 +33,10 @@ describe('InvocationGate', () => {
     const run = gate.claim('p', 'run')!;
     run.markRunning();
     assert.equal(gate.current('p')?.running, true);
+    // R44-02: the program exited, the post-build runs — still held, no longer running.
+    run.markIdle();
+    assert.equal(gate.current('p'), run);
+    assert.equal(run.running, false);
   });
 
   it('a late release of a finished action never frees the project from the one holding it now', () => {

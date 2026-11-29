@@ -46,6 +46,12 @@ export class Invocation {
     this.runningFlag = true;
   }
 
+  /** The program ended — the action may still hold the project (its post-build), but there
+   *  is nothing running to depend on any more (R44-02). */
+  markIdle(): void {
+    this.runningFlag = false;
+  }
+
   /** The action is over — everything it started (task, debug session, post-build) has
    *  ended (R40-05 · R40-06). Idempotent. */
   release(): void {
