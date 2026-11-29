@@ -11,6 +11,7 @@ import {
   filterGeneratedManifests,
   isLibraryVcxproj,
   manifestStem,
+  msbuildArgv,
   msbuildBuildArgs,
   normalizeRelPath,
   parseMsbuildVersion,
@@ -292,7 +293,7 @@ describe('msbuild argument assembly', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
     try {
       const xml = '<SolutionConfiguration>\r\n  <P a="1;2">Debug|x64</P>\r\n</SolutionConfiguration>';
-      const ctx = solutionContextProperties('C:\\s\\demo.sln', xml, dir);
+      const ctx = solutionContextProperties('C:\\s\\demo.sln', xml);
       assert.deepEqual(ctx.properties.map((p) => p.split('=')[0]), [
         'BuildingSolutionFile',
         'SolutionDir',
@@ -303,13 +304,20 @@ describe('msbuild argument assembly', () => {
       ]);
       // R28-01: the configuration XML travels in a response file, whitespace escaped too;
       // R30-02: with a UTF-8 BOM, or MSBuild reads it in the ANSI code page.
-      assert.equal(ctx.responseFiles.length, 1);
-      assert.match(ctx.responseFiles[0], /ctx-[0-9a-f]{40}\.rsp$/);
+      // R34-04: assembling the context writes nothing; the file is written right before MSBuild.
+      assert.deepEqual(readdirSync(dir), []);
+      assert.deepEqual(ctx.responseProperties, [
+        'CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A  <P a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>',
+      ]);
+      const file = responseFile(ctx.responseProperties, dir);
+      assert.match(file, /ctx-[0-9a-f]{40}\.rsp$/);
+      // R34-05: the value in quotes — inside a response file MSBuild splits on every Unicode
+      // whitespace character outside quotes.
       assert.equal(
-        readFileSync(ctx.responseFiles[0], 'utf8'),
-        '\uFEFF-p:CurrentSolutionConfigurationContents=<SolutionConfiguration>%0D%0A%20%20<P%20a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>\r\n',
+        readFileSync(file, 'utf8'),
+        '\uFEFF-p:CurrentSolutionConfigurationContents="<SolutionConfiguration>%0D%0A%20%20<P%20a=%221%3B2%22>Debug|x64</P>%0D%0A</SolutionConfiguration>"\r\n',
       );
-      assert.deepEqual(solutionContextProperties('C:\\s\\demo.sln', xml, dir).responseFiles, ctx.responseFiles, 'same content → same file');
+      assert.equal(responseFile(solutionContextProperties('C:\\s\\demo.sln', xml).responseProperties, dir), file, 'same content → same file');
       assert.equal(msbuildEscape('a%b'), 'a%25b');
       // Response files are their own argument, before the properties — never from a property.
       assert.deepEqual(msbuildBuildArgs('a.vcxproj', 'D', 'x64', ['A=1'], undefined, ['C:\\t\\x.rsp']).slice(3, 5), ['@C:\\t\\x.rsp', '/p:A=1']);
@@ -363,6 +371,30 @@ describe('msbuild argument assembly', () => {
     assert.equal(invalidMsbuildProperties(lines).length, 7);
     assert.equal(describePropertyLine('A=x\r\n-t:Evil\u000B'), 'A=x\\r\\n-t:Evil\\x0B');
   });
+  // R34-01 · R34-05 (measured on MSBuild 18.12): every Unicode White_Space character from
+  // U+0020 up splits an unquoted argument; the spawner protects only the space and the tab;
+  // a quoted value inside a response file arrives whole.
+  it('R34-01/05: an argument MSBuild would split moves, quoted, into a response file in its place', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ds-rsp-'));
+    try {
+      const breaks = ['\u0085', '\u00A0', '\u1680', '\u2000', '\u200A', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000'];
+      for (const c of breaks) {
+        const [project, cfg, user] = msbuildArgv([`C:\\a${c}b\\p.vcxproj`, '/p:Configuration=Debug', `/p:Marker=x${c}-t:Evil`], dir);
+        assert.equal(cfg, '/p:Configuration=Debug', 'plain arguments stay on the command line');
+        assert.equal(readFileSync(project.slice(1), 'utf8'), `\uFEFF"C:\\a${c}b\\p.vcxproj"\r\n`);
+        assert.equal(readFileSync(user.slice(1), 'utf8'), `\uFEFF/p:Marker="x${c}-t:Evil"\r\n`);
+      }
+      // Space, tab, U+200B and U+FEFF are not split on (or the spawner quotes them).
+      assert.deepEqual(msbuildArgv(['/p:A=a b', '/p:B=a\tb', '/p:C=a\u200Bb', '/p:D=a\uFEFFb'], dir), ['/p:A=a b', '/p:B=a\tb', '/p:C=a\u200Bb', '/p:D=a\uFEFFb']);
+      // A trailing backslash would escape the closing quote (measured) — written %5C.
+      const [dirProp] = msbuildArgv(['/p:SolutionDir=C:\\a\u00A0b\\'], dir);
+      assert.equal(readFileSync(dirProp.slice(1), 'utf8'), '\uFEFF/p:SolutionDir="C:\\a\u00A0b%5C"\r\n');
+      // A user value cannot add a switch: an imported NBSP stays inside the one property.
+      assert.deepEqual(userMsbuildProperties(['Marker=x\u00A0-t:Evil']), ['Marker=x\u00A0-t:Evil']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   // R32-06 (measured on MSBuild 18.12): `A.B` is refused with MSB4177; `A-B` and `A_B` pass.
   it('R32-06: a property name with "." is invalid, as MSBuild treats it', () => {
     assert.deepEqual(userMsbuildProperties(['A.B=1', 'A-B=1', 'A_B=1', '한글=1', 'é=1']), ['A-B=1', 'A_B=1']);
@@ -407,7 +439,7 @@ describe('msbuild argument assembly', () => {
       const first = responseFile(['A=1'], dir);
       writeFileSync(first, ''); // a leftover truncated to nothing
       assert.equal(responseFile(['A=1'], dir), first);
-      assert.equal(readFileSync(first, 'utf8'), '\uFEFF-p:A=1\r\n');
+      assert.equal(readFileSync(first, 'utf8'), '\uFEFF-p:A="1"\r\n');
       assert.deepEqual(readdirSync(dir), [basename(first)], 'no temp files left behind');
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -559,5 +591,42 @@ describe('VsBridge (exec-injected)', () => {
     await bridge.checkToolchain();
     bridge.invalidateCache();
     assert.equal(bridge.peekMsbuild(), 'C:\\VS\\MSBuild\\Bin\\MSBuild.exe');
+  });
+
+  // R34-06: once a new probe finds nothing, the remembered MSBuild is no longer offered.
+  it('R34-06: a probe that finds no MSBuild forgets the one found before', async () => {
+    let installed = true;
+    const exec: VsExec = async (command, args) => {
+      if (!installed) {
+        throw new Error('spawn ENOENT');
+      }
+      return exeAt('C:\\VS\\MSBuild.exe', 'C:\\out\\app.exe')(command, args, {});
+    };
+    const bridge = new VsBridge(exec, 'C:\\Installer\\vswhere.exe');
+    await bridge.checkToolchain();
+    bridge.invalidateCache();
+    installed = false;
+    assert.equal((await bridge.checkToolchain()).ok, false);
+    assert.equal(bridge.peekMsbuild(), 'msbuild');
+  });
+
+  // R34-02: the same key can name a new binary after the build changed a property sheet the
+  // project imports; every evaluation asks MSBuild, and the peek returns the newest answer.
+  it('R34-02: evalTargetPath asks MSBuild each time, even for the same key', async () => {
+    let target = 'C:\\out\\before.exe';
+    let evals = 0;
+    const exec: VsExec = async (command, args) => {
+      if (args.some((a) => a.startsWith('-getProperty'))) {
+        evals += 1;
+        return { stdout: `${target}\r\n`, stderr: '', exitCode: 0 };
+      }
+      return exeAt('C:\\VS\\MSBuild.exe', target)(command, args, {});
+    };
+    const bridge = new VsBridge(exec, 'C:\\Installer\\vswhere.exe');
+    assert.equal(await bridge.evalTargetPath('a.vcxproj', 'Debug', 'x64'), 'C:\\out\\before.exe');
+    target = 'C:\\out\\after.exe'; // a pre-build event rewrote path.props
+    assert.equal(await bridge.evalTargetPath('a.vcxproj', 'Debug', 'x64'), 'C:\\out\\after.exe');
+    assert.equal(bridge.peekTargetPath('a.vcxproj', 'Debug', 'x64'), 'C:\\out\\after.exe');
+    assert.equal(evals, 2);
   });
 });

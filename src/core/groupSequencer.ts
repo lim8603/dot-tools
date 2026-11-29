@@ -98,5 +98,12 @@ export async function sequenceGroup(
     }
   }
 
+  // A cancel during the last layer that no readiness gate saw (members without a probe
+  // report ready at spawn) is still a cancel: checked once more before reporting success,
+  // as before every layer (R34-03).
+  if (signal?.aborted) {
+    teardown();
+    return { started, aborted: true };
+  }
   return { started, aborted: false };
 }

@@ -340,6 +340,11 @@ export class GroupOrchestrator {
           throw new DevSwitcherError('GROUP_MEMBER_BLOCKED', `${project.name}: ${message}`);
         }
       }
+      // The group was cancelled while this member prepared, built or looked up its path —
+      // nothing was running yet, so there was nothing to tear down: do not start it (R34-03).
+      if (signal.aborted) {
+        throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
+      }
       const startedTask = launchDebug
         ? await this.startDebugMember(project, adapter, selection, config)
         : await this.taskRunner.start(adapter.createRunTask(project, selection, config), projectId);

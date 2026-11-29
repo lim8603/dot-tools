@@ -359,6 +359,33 @@ function hangulSln(): string {
   ].join('\r\n');
 }
 
+const ODD = '{C9000000-0000-0000-0000-000000000001}';
+/** A member folder named with an NBSP and an ideographic space (R34-05) — both legal in a
+ *  Windows path, both an argument boundary to MSBuild outside quotes. */
+const ODD_DIR = 'n b　c';
+
+/** One project in the ODD_DIR folder. */
+function oddSln(): string {
+  return [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    `Project("${VC}") = "o", "${ODD_DIR}\\o.vcxproj", "${ODD}"`,
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDebug|x64 = Debug|x64',
+    '\tEndGlobalSection',
+    '\tGlobalSection(ProjectConfigurationPlatforms) = postSolution',
+    `\t\t${ODD}.Debug|x64.ActiveCfg = Debug|x64`,
+    `\t\t${ODD}.Debug|x64.Build.0 = Debug|x64`,
+    '\tEndGlobalSection',
+    'EndGlobal',
+    '',
+  ].join('\r\n');
+}
+
+/** The output name a property sheet decides (R34-02: a pre-build event rewriting it). */
+const pathProps = (name: string): string => `<Project><PropertyGroup><TargetName>${name}</TargetName></PropertyGroup></Project>\n`;
+
 /** A 200-project solution: app plus ghosts with long paths (only app is ever called). */
 function bigSln(): string {
   const ghosts = Array.from({ length: 200 }, (_, i) => ({
@@ -395,6 +422,7 @@ describe('VS solution members — follow-up review regressions (session #029)', 
   let tool: ProjectInfo;
   let bigApp: ProjectInfo;
   let han: ProjectInfo;
+  let odd: ProjectInfo;
   const none: InvocationConfig = {};
   const sel = (profile: string, project: ProjectInfo): Selection => ({ projectId: project.id, values: { profile, architecture: 'x64' } });
   const out = (...parts: string[]): string => join(dir, ...parts);
@@ -448,6 +476,26 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     );
     writeFileSync(join(dir, '한글', 'main.cpp'), 'int main() { return 0; }\n');
     han = member('한글/h.vcxproj', 'hangul.sln');
+
+    // R34-05 / R34-02: the same solution-context OutDir in a folder with Unicode spaces, and
+    // an output name that an imported property sheet decides.
+    mkdirSync(join(dir, ODD_DIR));
+    writeFileSync(join(dir, 'odd.sln'), `﻿${oddSln()}`);
+    writeFileSync(
+      join(dir, ODD_DIR, 'o.vcxproj'),
+      vcxproj(
+        ODD,
+        'Application',
+        `  <Import Project="path.props" />
+  <PropertyGroup>
+    <OutDir>$(SolutionDir)fallback\\</OutDir>
+    <OutDir Condition="'$(BuildingSolutionFile)' == 'true' and '$(CurrentSolutionConfigurationContents.ToLowerInvariant().Contains($(MSBuildProjectFullPath.ToLowerInvariant())))' == 'True'">$(SolutionDir)solution\\</OutDir>
+  </PropertyGroup>`,
+      ),
+    );
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('before'));
+    writeFileSync(join(dir, ODD_DIR, 'main.cpp'), 'int main() { return 0; }\n');
+    odd = member(`${ODD_DIR}/o.vcxproj`, 'odd.sln');
   });
 
   after(() => {
@@ -629,5 +677,55 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     await vsAdapter.prepareRun!(tool, s, none);
     const run = vsAdapter.createRunTask(tool, s, none);
     assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), out('x64', 'Debug', 'tool.exe').toLowerCase());
+  });
+
+  // R34-05: an NBSP / ideographic space in a member's folder cut the configuration XML inside
+  // the response file (MSB1008) — the solution build worked, the path lookup and Clean did not.
+  it('R34-05: a member folder with Unicode spaces — Build, Run path and project Clean agree', async () => {
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('before'));
+    const s = sel('Debug', odd);
+    await vsAdapter.prepareInvocation!(odd, s, none);
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(odd, s, none)), 0);
+    const built = out('solution', 'before.exe');
+    assert.ok(existsSync(built), 'the solution build found the member');
+    await vsAdapter.prepareRun!(odd, s, none);
+    const run = vsAdapter.createRunTask(odd, s, none);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), built.toLowerCase(), 'the XML arrived whole');
+    assert.equal(await runToEnd((await vsAdapter.createCleanTask!(odd, s, none, 'project'))!), 0);
+    assert.equal(existsSync(built), false, 'Clean removed what the build wrote');
+  });
+
+  // R34-02: a pre-build event that rewrites only a property sheet keeps every key the same;
+  // the build wrote after.exe and Run still started before.exe.
+  it('R34-02: a property sheet changed by the pre-build — Run follows the build', async () => {
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('before'));
+    const s = sel('Debug', odd);
+    await vsAdapter.prepareInvocation!(odd, s, none);
+    await vsAdapter.prepareRun!(odd, s, none); // an earlier Run evaluated before.exe
+    writeFileSync(join(dir, ODD_DIR, 'path.props'), pathProps('after')); // the pre-build's write
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(odd, s, none)), 0);
+    const built = out('solution', 'after.exe');
+    assert.ok(existsSync(built), 'the build used the new sheet');
+    await vsAdapter.prepareRun!(odd, s, none);
+    const run = vsAdapter.createRunTask(odd, s, none);
+    assert.equal((run.execution as vscode.ProcessExecution).process.toLowerCase(), built.toLowerCase());
+  });
+
+  // R34-01: an imported value with an NBSP ended the property inside MSBuild and started a
+  // switch. Now the argument goes whole (in a quoted response file): `-t:Evil` stays text.
+  it('R34-01: a property value with Unicode spaces stays one property in every call', async () => {
+    writeFileSync(join(dir, 'under.sln'), underscoreSln('_ReviewApp'));
+    const s = sel('Debug', tool);
+    const nbsp: InvocationConfig = { compiler: { msbuildProperties: ['Marker=x -t:Evil /t:Evil', 'Ok=1'] } };
+    await vsAdapter.prepareInvocation!(tool, s, nbsp);
+    // An unknown Evil target would fail the build with MSB4057: exit 0 means it stayed text.
+    assert.equal(await runToEnd(vsAdapter.createBuildTask(tool, s, nbsp)), 0);
+    await vsAdapter.prepareRun!(tool, s, nbsp);
+    assert.equal(
+      (vsAdapter.createRunTask(tool, s, nbsp).execution as vscode.ProcessExecution).process.toLowerCase(),
+      out('x64', 'Debug', 'tool.exe').toLowerCase(),
+    );
+    assert.equal(await runToEnd((await vsAdapter.createCleanTask!(tool, s, nbsp, 'project'))!), 0);
+    assert.equal(await runToEnd((await vsAdapter.createCleanTask!(tool, s, nbsp, 'all'))!), 0);
   });
 });

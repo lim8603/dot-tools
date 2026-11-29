@@ -26,8 +26,10 @@ import {
   invalidMsbuildProperties,
   manifestStem,
   memberUserProperties,
+  msbuildArgv,
   msbuildBuildArgs,
   parseVcxprojConfigurations,
+  responseFile,
   solutionContextProperties,
   solutionProperties,
   userMsbuildProperties,
@@ -179,6 +181,13 @@ async function memberContext(project: ProjectInfo): Promise<MemberContext | unde
   return solutionPath ? contextFrom(project, solutionPath, await solutionModel(solutionPath)) : undefined;
 }
 
+/** memberContext from the cache as it is — no stat, no read (createRunTask, which the
+ *  settings preview calls on every edit, R34-04). */
+function cachedMemberContext(project: ProjectInfo): MemberContext | undefined {
+  const solutionPath = isSolution(project) ? undefined : solutionPathOf(project);
+  return solutionPath ? contextFrom(project, solutionPath, solutionCache.get(solutionPath)?.model) : undefined;
+}
+
 /** Sync peek of memberContext from the cache (the sync task builders; listProjects and
  *  prepareInvocation fill it). */
 function peekMemberContext(project: ProjectInfo): MemberContext | undefined {
@@ -238,8 +247,10 @@ interface MsbuildCall {
   configuration: string;
   platform: string;
   properties: string[];
-  /** DevSwitcher's own response files (the solution configuration XML) — never user input. */
-  responseFiles?: string[];
+  /** Properties for DevSwitcher's own response file (the solution configuration XML) —
+   *  never user input; the file is written only when MSBuild is about to run (argsOf /
+   *  evalTargetPath), not when a call is assembled (R34-04). */
+  responseProperties?: string[];
   /** Solution metaproj target that builds just this member (`Libs\My_Lib`). */
   target?: string;
 }
@@ -272,13 +283,13 @@ function directMemberCall(project: ProjectInfo, sel: Selection, config: Invocati
           resolve(dirname(solutionPath), path),
         ),
       )
-    : { properties: solutionProperties(solutionPath), responseFiles: [] };
+    : { properties: solutionProperties(solutionPath), responseProperties: [] };
   return {
     manifest: project.manifestPath,
     configuration: choice?.configuration ?? effective.configuration,
     platform: choice?.platform ?? effective.platform,
     properties: [...context.properties, ...memberUserProperties(userProperties(config))],
-    responseFiles: context.responseFiles,
+    responseProperties: context.responseProperties,
   };
 }
 
@@ -333,10 +344,11 @@ function fallbackReason(project: ProjectInfo, ctx: MemberContext | undefined): s
   return undefined;
 }
 
-/** How MSBuild evaluates the built binary's path for this project (run/debug). */
-function evalCall(project: ProjectInfo, sel: Selection, config: InvocationConfig): MsbuildCall {
+/** How MSBuild evaluates the built binary's path for this project (run/debug). `ctx` is the
+ *  member's solution context as the caller loaded it (undefined: standalone, or unreadable). */
+function evalCall(project: ProjectInfo, sel: Selection, config: InvocationConfig, ctx: MemberContext | undefined): MsbuildCall {
   if (solutionPathOf(project)) {
-    return directMemberCall(project, sel, config, peekMemberContext(project));
+    return directMemberCall(project, sel, config, ctx);
   }
   return { manifest: project.manifestPath, configuration: activeCfg(sel), platform: activePlatform(sel), properties: userProperties(config) };
 }
@@ -392,8 +404,11 @@ async function exclusionFor(project: ProjectInfo, sel: Selection, config: Invoca
   return exclusionReason(project, sel, config, ctx?.model, ctx?.member);
 }
 
+/** The argv of a call about to run: its response file written (R32-07), and every argument
+ *  MSBuild would split moved into a quoted response file (msbuildArgv, R34-01 · R34-05). */
 function argsOf(call: MsbuildCall, target?: string): string[] {
-  return msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target, call.responseFiles);
+  const files = call.responseProperties?.length ? [responseFile(call.responseProperties)] : [];
+  return msbuildArgv(msbuildBuildArgs(call.manifest, call.configuration, call.platform, call.properties, target ?? call.target, files));
 }
 
 /**
@@ -667,7 +682,7 @@ export const vsAdapter: LanguageAdapter = {
     if (scopeId === 'all') {
       // The whole solution: a member's chips already name the solution configuration.
       const manifest = solutionPathOf(project) ?? project.manifestPath;
-      args = msbuildBuildArgs(manifest, activeCfg(sel), activePlatform(sel), userProperties(config), 'Clean');
+      args = msbuildArgv(msbuildBuildArgs(manifest, activeCfg(sel), activePlatform(sel), userProperties(config), 'Clean'));
     } else {
       // This project only, in its solution context — the same call the path lookup uses
       // (R26-02). A solution configuration that does not build the member stops here, as
@@ -678,7 +693,7 @@ export const vsAdapter: LanguageAdapter = {
       if (reason) {
         throw new DevSwitcherError('VS_NOT_IN_CONFIGURATION', reason);
       }
-      const call = evalCall(project, sel, config);
+      const call = evalCall(project, sel, config, peekMemberContext(project));
       args = argsOf({ ...call, properties: [...call.properties, 'BuildProjectReferences=false'] }, 'Clean');
     }
     const execution = new vscode.ProcessExecution(bridge.peekMsbuild(), args, {
@@ -711,17 +726,18 @@ export const vsAdapter: LanguageAdapter = {
   /**
    * Run task: execute the evaluated TargetPath directly. The path comes from the eval cache
    * only — prepareRun evaluated it just before, after the build and its pre-build events, so
-   * it is the context the build used (R30-03). This never runs MSBuild: it is synchronous,
-   * and the settings-page preview calls it on every edit (R32-02); a preview shows a run
-   * line only for a context an action already evaluated.
+   * it is the context the build used (R30-03). Reads memory only — no MSBuild, no stat, no
+   * file written: it is synchronous, and the settings-page preview calls it on every edit
+   * (R32-02 · R34-04). A preview shows a run line once a Run or Debug evaluated that context.
    */
   createRunTask(project, sel, config) {
     if (isSolution(project)) {
       // Unreachable through Run (validateAction vetoes first); guards the command preview.
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`);
     }
-    const call = evalCall(project, sel, config);
-    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
+    // The solution model as prepareRun just loaded it, without re-reading the file.
+    const call = evalCall(project, sel, config, cachedMemberContext(project));
+    const exe = bridge.peekTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseProperties);
     if (!exe) {
       throw new DevSwitcherError(
         'EXECUTABLE_NOT_FOUND',
@@ -763,10 +779,9 @@ export const vsAdapter: LanguageAdapter = {
     };
   },
 
-  /** Locate MSBuild, load the member's solution, stop a build the solution configuration
-   *  does not include (ADR-026), and warm the TargetPath eval cache (§7.3/§7.4). An eval
-   *  failure (older MSBuild) is swallowed here — build still works; run/debug surface their
-   *  own guidance error when the path stays unresolved. */
+  /** Locate MSBuild, load the member's solution and stop a build the solution configuration
+   *  does not include (ADR-026). No path evaluation here any more: prepareRun and
+   *  resolveExecutable evaluate after the build, when the result can be trusted (R34-02). */
   async prepareInvocation(project, sel, config) {
     const status = await bridge.checkToolchain();
     if (!status.ok) {
@@ -786,26 +801,17 @@ export const vsAdapter: LanguageAdapter = {
       warnedFallbacks.add(`${project.id}\0${fallback}`);
       void vscode.window.showWarningMessage(`DevSwitcher: ${fallback}`);
     }
-    if (!isSolution(project) && project.library !== true) {
-      try {
-        // Inside the try: writing the response file the evaluation needs can fail too (a
-        // blocked temp folder), and that must not stop a build that goes through the
-        // solution and needs no response file (R30-05).
-        const call = evalCall(project, sel, config);
-        await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
-      } catch {
-        // Evaluation-only failure (e.g. MSBuild < 17.8) must not block plain builds.
-      }
-    }
+    // Nothing here writes a response file, so a blocked temp folder cannot stop a build that
+    // goes through the solution and needs none (R30-05).
   },
 
   /**
    * Evaluate the binary's path right before the run task is made (R32-02 · R32-03): after
-   * the build and its pre-build events, so a solution a pre-build event saved is the one
-   * evaluated (R30-03), and asynchronously, so a cache miss never blocks the extension
-   * host. A watcher or Rescan that cleared the caches during the build costs a fresh MSBuild
-   * probe here, not a false "no executable". A real failure (MSBuild gone, MSBuild older
-   * than 17.8) surfaces as itself.
+   * the build and its pre-build events, so a solution or property sheet a pre-build event
+   * saved is the one evaluated (R30-03 · R34-02 — always a new evaluation), and
+   * asynchronously, so it never blocks the extension host. A watcher or Rescan that cleared
+   * the caches during the build costs a fresh MSBuild probe here, not a false "no
+   * executable". A real failure (MSBuild gone, MSBuild older than 17.8) surfaces as itself.
    */
   async prepareRun(project, sel, config) {
     await this.resolveExecutable(project, sel, config);
@@ -833,9 +839,10 @@ export const vsAdapter: LanguageAdapter = {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `A solution has no single runnable project.`); // E6
     }
     assertValidUserProperties(config); // an evaluation is an MSBuild call too (R32-01)
-    await memberContext(project); // warm the solution model for evalCall
-    const call = evalCall(project, sel, config);
-    const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseFiles);
+    // The solution as saved now (re-read if it changed), then MSBuild's answer for it — never
+    // a remembered one: the build may have changed what the project imports (R34-02).
+    const call = evalCall(project, sel, config, await memberContext(project));
+    const exe = await bridge.evalTargetPath(call.manifest, call.configuration, call.platform, call.properties, call.responseProperties);
     if (!exe) {
       throw new DevSwitcherError('EXECUTABLE_NOT_FOUND', `No executable artifact for ${project.name}.`); // E6
     }

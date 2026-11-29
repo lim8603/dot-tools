@@ -128,6 +128,22 @@ describe('sequenceGroup', () => {
     assert.ok(h.events.includes('term:a')); // started member rolled back on cancel
   });
 
+  // R34-03: a member without a readiness probe reports ready at spawn, so a cancel during the
+  // last layer reached no gate — the group reported success and kept running.
+  it('R34-03: a cancel during the last layer still aborts and tears down', async () => {
+    const h = harness();
+    const signal = { aborted: false };
+    const run = sequenceGroup([['a'], ['b']], h.startMember, signal);
+    await settle();
+    h.gates.get('a')!.resolve({ started: true });
+    await settle();
+    signal.aborted = true; // cancelled while b was starting
+    h.gates.get('b')!.resolve({ started: true }); // no probe: ready anyway
+    const outcome = await run;
+    assert.equal(outcome.aborted, true);
+    assert.deepEqual(h.events, ['start:a', 'start:b', 'term:b', 'term:a']);
+  });
+
   it('aborts before starting anything when the signal is already aborted (MS-018)', async () => {
     const h = harness();
     const outcome = await sequenceGroup([['a']], h.startMember, { aborted: true });

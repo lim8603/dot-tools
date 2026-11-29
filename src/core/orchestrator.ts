@@ -61,6 +61,9 @@ export class Orchestrator {
   /** projectIds the user just stopped (devSwitcher.stop) — so runCargoTask reports the
    *  terminated task as a stop, not a failure (no error toast). Cleared after the run settles. */
   private readonly stopping = new Set<string>();
+  /** Projects with a Build/Run/Debug invocation under way — a Stop between its tasks cancels
+   *  it at the next step (stop(), R34-03). */
+  private readonly inFlight = new Set<string>();
   /** Increments per renderActive; a render overtaken by a newer one stops painting. */
   private renderGeneration = 0;
 
@@ -572,6 +575,15 @@ export class Orchestrator {
       }
     }
 
+    // 3. **An invocation between its tasks** — preparing (MSBuild probe, configure, path
+    //    lookup) or checking, with no task or session yet. Stop flags it, and the invocation
+    //    gives up at its next step instead of starting what was stopped (R34-03).
+    if (!stopped && this.inFlight.has(activeId)) {
+      this.stopping.add(activeId);
+      void vscode.window.showInformationMessage(`DevSwitcher: stopping ${project.name} — it will not start.`);
+      stopped = true;
+    }
+
     if (!stopped) {
       void vscode.window.showInformationMessage(`DevSwitcher: nothing running for ${project.name}.`);
     }
@@ -650,6 +662,7 @@ export class Orchestrator {
     this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this run
     this.statusBar.markActionBusy('debug');
     this.statusBar.setStopVisible(true); // stoppable from the start; renderActive/debug events recompute
+    this.inFlight.add(project.id);
     try {
       // Two-stage adapters (CMake) configure with the overlay before the build (§7.4).
       await adapter.prepareInvocation?.(project, selection, config);
@@ -660,6 +673,9 @@ export class Orchestrator {
           void vscode.window.showInformationMessage(`DevSwitcher: ${blocked}`);
           return;
         }
+      }
+      if (this.stopping.has(project.id)) {
+        return; // Stop pressed while preparing or checking (R34-03) — start nothing
       }
       // Pre-build commands (F21/C-5) run before the debug build, as before Build/Run (R-5).
       if (!(await this.runBuildEvents(project, config.preBuild, 'pre'))) {
@@ -689,12 +705,19 @@ export class Orchestrator {
       if (debugBuilds && !(await this.runBuildEvents(project, config.postBuild, 'post'))) {
         return;
       }
+      if (this.stopping.has(project.id)) {
+        return;
+      }
       const debugConfig = await adapter.createDebugConfig(project, selection, config);
+      if (this.stopping.has(project.id)) {
+        return; // Stop pressed while the debugger and the executable were resolved (R34-03)
+      }
       await vscode.debug.startDebugging(project.workspaceFolder, debugConfig);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       void vscode.window.showErrorMessage(`DevSwitcher: debug failed — ${message}`);
     } finally {
+      this.inFlight.delete(project.id);
       this.stopping.delete(project.id);
       await this.renderActive();
     }
@@ -916,6 +939,7 @@ export class Orchestrator {
     this.stopping.delete(project.id); // a flag left by an earlier stop must not mute this run
     this.statusBar.markActionBusy(action);
     this.statusBar.setStopVisible(true); // stoppable while the task runs; the finally recomputes
+    this.inFlight.add(project.id);
     try {
       // Two-stage adapters (CMake) configure with the overlay here, before the build task
       // (which is a single `cmake --build`). A configure failure aborts the invocation.
@@ -934,6 +958,9 @@ export class Orchestrator {
           void vscode.window.showInformationMessage(`DevSwitcher: ${blocked}`);
           return;
         }
+      }
+      if (this.stopping.has(project.id)) {
+        return; // Stop pressed while preparing or checking (R34-03) — start nothing
       }
       // Pre-build commands (F21/C-5) run first; a failure aborts the build.
       if (!(await this.runBuildEvents(project, config.preBuild, 'pre'))) {
@@ -956,10 +983,17 @@ export class Orchestrator {
         try {
           await adapter.prepareRun(project, selection, config);
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          void vscode.window.showErrorMessage(`DevSwitcher: run preparation failed — ${message}`);
+          if (!this.stopping.has(project.id)) {
+            const message = error instanceof Error ? error.message : String(error);
+            void vscode.window.showErrorMessage(`DevSwitcher: run preparation failed — ${message}`);
+          }
           return;
         }
+      }
+      // A Stop pressed since the last task — during the checks or prepareRun's lookup, when
+      // nothing was running to terminate — means the main task never starts (R34-03).
+      if (this.stopping.has(project.id)) {
+        return;
       }
       // Task built after prepareInvocation so a sync run task (CMake) can read the warm cache.
       const task =
@@ -978,6 +1012,7 @@ export class Orchestrator {
       // Post-build commands run only after the build/run succeeds.
       await this.runBuildEvents(project, config.postBuild, 'post');
     } finally {
+      this.inFlight.delete(project.id);
       this.stopping.delete(project.id);
       await this.renderActive(); // clear the busy spinner
     }

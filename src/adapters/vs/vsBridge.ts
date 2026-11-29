@@ -305,7 +305,54 @@ export function responseFile(properties: readonly string[], dir: string = join(t
   // UTF-8 *with* BOM: without one, MSBuild on a Korean-locale Windows reads the file in the
   // ANSI code page and mangles a Hangul path inside the XML (R30-02, measured); with it,
   // the text arrives as written.
-  const text = '﻿' + properties.map((p) => `-p:${p.replace(/[ \t]/g, (c) => (c === ' ' ? '%20' : '%09'))}`).join('\r\n') + '\r\n';
+  // Each value in quotes: inside a response file MSBuild splits arguments on every Unicode
+  // whitespace character, a quoted value on none (R34-05, measured on 18.12 for all 20 from
+  // U+0020 up — an NBSP in a member's folder cut the configuration XML). Spaces and tabs stay
+  // escaped as before; a trailing `\` would escape the closing quote, so it is written `%5C`.
+  return writeResponseFile(properties.map((p) => `-p:${quotedProperty(p.replace(/[ \t]/g, (c) => (c === ' ' ? '%20' : '%09')))}`), dir);
+}
+
+/** `Name="Value"` — the value quoted for a response file, a trailing `\` as `%5C` (measured:
+ *  `"C:\x\"` reads the closing quote as part of the value). */
+function quotedProperty(property: string): string {
+  const idx = property.indexOf('=');
+  const value = property.slice(idx + 1).replace(/"/g, '%22').replace(/\\+$/, (run) => '%5C'.repeat(run.length));
+  return `${property.slice(0, idx)}="${value}"`;
+}
+
+/**
+ * Characters MSBuild takes as an argument boundary that the launching process does not
+ * protect: every Unicode White_Space character except the space and tab, which Node and
+ * VS Code's task spawner quote (measured on MSBuild 18.12: U+0085, U+00A0, U+1680,
+ * U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and the C0 breaks split; U+200B
+ * and U+FEFF do not).
+ */
+const UNPROTECTED_BREAK = /[^\P{White_Space} \t]/u;
+
+/**
+ * The arguments of one MSBuild call, each kept whole whatever it holds (R34-01 · R34-05):
+ * an argument with a character MSBuild would split on (UNPROTECTED_BREAK) moves into a
+ * response file of its own, in quotes, at the same position — MSBuild reads a response file
+ * in place, so order and "last /p: wins" are unchanged (measured). Quoting it on the command
+ * line instead does not work: whether the quotes survive depends on the spawner (measured).
+ * Covers every argument alike — the project path, DevSwitcher's properties and the user's
+ * (an imported value with an NBSP stays one property) — so no input needs a rule of its own.
+ */
+export function msbuildArgv(args: readonly string[], dir: string = join(tmpdir(), 'devswitcher-vs')): string[] {
+  return args.map((arg) => {
+    if (!UNPROTECTED_BREAK.test(arg)) {
+      return arg;
+    }
+    const property = /^([/-](?:p|property):)(.*)$/is.exec(arg);
+    const line = property ? `${property[1]}${quotedProperty(property[2])}` : `"${arg}"`;
+    return `@${writeResponseFile([line], dir)}`;
+  });
+}
+
+/** Write response-file `lines` under a name derived from their content — reused while that
+ *  file is complete and correct — and return its path. */
+function writeResponseFile(lines: readonly string[], dir: string): string {
+  const text = '﻿' + lines.join('\r\n') + '\r\n';
   const file = join(dir, `ctx-${createHash('sha1').update(text).digest('hex')}.rsp`);
   if (readIfExists(file) === text) {
     return file; // complete and correct — reuse
@@ -369,12 +416,14 @@ function readIfExists(file: string): string | undefined {
   }
 }
 
-/** What a member called directly gets from its solution: `/p:` properties plus the response
- *  files carrying the ones too long for a command line. Kept apart so a user's property can
- *  never become a response file (R30-01). */
+/** What a member called directly gets from its solution: `/p:` properties plus the ones too
+ *  long for a command line (`responseProperties`), which travel in a response file written
+ *  only when MSBuild is about to run (responseFile) — so assembling a call for the settings
+ *  preview writes nothing (R34-04). Kept apart so a user's property can never become a
+ *  response file (R30-01). */
 export interface SolutionContext {
   properties: string[];
-  responseFiles: string[];
+  responseProperties: string[];
 }
 
 /**
@@ -388,11 +437,10 @@ export interface SolutionContext {
 export function solutionContextProperties(
   solutionPath: string,
   configurationContents: string,
-  responseDir?: string,
 ): SolutionContext {
   return {
     properties: ['BuildingSolutionFile=true', ...solutionProperties(solutionPath)],
-    responseFiles: [responseFile([`CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`], responseDir)],
+    responseProperties: [`CurrentSolutionConfigurationContents=${msbuildEscape(configurationContents)}`],
   };
 }
 
@@ -648,9 +696,9 @@ export class VsBridge {
   async checkToolchain(): Promise<VsToolchainStatus> {
     if (this.msbuild === undefined) {
       this.msbuild = await this.probeMsbuild();
-      if (this.msbuild.ok && this.msbuild.msbuild) {
-        this.lastMsbuild = this.msbuild.msbuild;
-      }
+      // A probe that finds nothing is a verdict, not a gap: from then on no task may use the
+      // MSBuild remembered from before (R34-06 — Clean, which runs no probe, kept passing it).
+      this.lastMsbuild = this.msbuild.ok ? this.msbuild.msbuild : undefined;
     }
     return this.msbuild;
   }
@@ -661,7 +709,8 @@ export class VsBridge {
    * prepareInvocation and the task (a pre-build event writing a manifest): the task then
    * uses the MSBuild found last, not a bare `msbuild` that resolves only in a developer
    * prompt (R32-03). The next prepareInvocation probes again, so a newly installed VS is
-   * still found. 'msbuild' only when nothing was ever found.
+   * still found; a probe that finds nothing forgets it (R34-06). 'msbuild' only when no
+   * MSBuild is known.
    */
   peekMsbuild(): string {
     return this.msbuild?.msbuild ?? this.lastMsbuild ?? 'msbuild';
@@ -669,38 +718,41 @@ export class VsBridge {
 
   /**
    * Evaluate a project's built-binary path (`-getProperty:TargetPath`, evaluation only —
-   * no build). Cached per (project × configuration × platform × properties × response
-   * files); prepareInvocation warms this so the synchronous run-task assembly can peek.
-   * undefined when the property is empty (library projects). Requires MSBuild 17.8+ — older
-   * MSBuild fails the eval and surfaces a guidance error (the build itself still works there).
+   * no build) and remember it per (project × configuration × platform × properties ×
+   * response properties) for the synchronous run task to read. Always asks MSBuild: the
+   * same key can name a new path once the build changed a property sheet the project
+   * imports, which no key DevSwitcher can compute covers (R34-02 — a pre-build event
+   * rewriting `path.props` left Run on the old binary). undefined when the property is empty
+   * (library projects). Requires MSBuild 17.8+ — older MSBuild fails the eval and surfaces a
+   * guidance error (the build itself still works there). `responseProperties` are written to
+   * their response file here, right before MSBuild starts (R32-07).
    */
   async evalTargetPath(
     vcxprojPath: string,
     configuration: string,
     platform: string,
     properties: readonly string[] = [],
-    responseFiles: readonly string[] = [],
+    responseProperties: readonly string[] = [],
   ): Promise<string | undefined> {
-    const key = this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles);
-    if (this.targetPathCache.has(key)) {
-      return this.targetPathCache.get(key);
-    }
+    const key = this.targetKey(vcxprojPath, configuration, platform, properties, responseProperties);
     const status = await this.checkToolchain();
-    const result = await this.exec(this.msbuildFor(status), targetPathArgs(vcxprojPath, configuration, platform, properties, responseFiles), {});
-    return this.storeTargetPath(key, vcxprojPath, result);
+    const msbuild = this.msbuildFor(status);
+    const files = responseProperties.length > 0 ? [responseFile(responseProperties)] : [];
+    const args = msbuildArgv(targetPathArgs(vcxprojPath, configuration, platform, properties, files));
+    return this.storeTargetPath(key, vcxprojPath, await this.exec(msbuild, args, {}));
   }
 
-  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareRun warmed it). Never
-   *  runs MSBuild — the settings-page preview reads only what an action already evaluated
-   *  (R32-02). */
+  /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareRun evaluated it just
+   *  before). A map lookup only — no MSBuild, no file — so the settings-page preview reads
+   *  just what an action already evaluated (R32-02 · R34-04). */
   peekTargetPath(
     vcxprojPath: string,
     configuration: string,
     platform: string,
     properties: readonly string[] = [],
-    responseFiles: readonly string[] = [],
+    responseProperties: readonly string[] = [],
   ): string | undefined {
-    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, properties, responseFiles));
+    return this.targetPathCache.get(this.targetKey(vcxprojPath, configuration, platform, properties, responseProperties));
   }
 
   private msbuildFor(status: VsToolchainStatus): string {
@@ -738,10 +790,9 @@ export class VsBridge {
     configuration: string,
     platform: string,
     properties: readonly string[],
-    responseFiles: readonly string[],
+    responseProperties: readonly string[],
   ): string {
-    // A response file is named by its content, so its path stands for what it carries.
-    return [vcxprojPath, configuration, platform, ...properties, '@', ...responseFiles].join('\0');
+    return [vcxprojPath, configuration, platform, ...properties, '@', ...responseProperties].join('\0');
   }
 
   /** vswhere (Build Tools included via -products *) → PATH `msbuild` fallback → absent. */
