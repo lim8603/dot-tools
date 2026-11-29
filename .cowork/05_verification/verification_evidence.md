@@ -299,3 +299,10 @@
 - **수정 전 코드(`913c347`의 두 오케스트레이터)로 새 통합 4건 실패 → 수정 후 통과.** R40-06 시험은 처음에 예전 코드에서도 통과했다(post-build 명령의 태스크 잠금이 Build를 막음). 실제 틈(Run 종료 ~ post-build 시작, 명령 사이)을 닫는 것은 멤버의 claim이라, post-build 중 멤버가 잡고 있는지를 확인하도록 고쳐 대조했다.
 - 검증: tsc · eslint · `git diff --check` Pass, unit 484, 통합 단일 85 + 1 pending(POSIX 전용), 멀티루트 4.
 - 미확인: 실제 cppvsdbg 세션, 실제 버튼 클릭, VSIX 재생성 · 게시(미게시 — 재리뷰 뒤 Human 판단).
+
+### EV-030 TASK-079 독립 리뷰 (세션 #040, 2026-11-29)
+
+- `d0e3a91..3fccded` 코드와 후속 문서 `5fc4b1e` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 484건, 실제 VS Code 통합 단일 루트 85건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건을 건너뛰었다.
+- 정상 Debug 종료와 그룹 post-build 동안 소유권이 유지되는 통합을 확인했다. 실제 코어에 모형 이벤트를 넣어 이름 불일치 뒤 잠금 잔류, 두 같은 이름 세션의 잘못된 해제, Run 종료 후 잠금은 남되 프로그램이 없을 때의 그룹 Ready 오판을 재현했다.
+- A R44-01~03 처리와 회귀 검증이 필요하다. B R44-04~05는 v1.5.0 태그의 기존 경로를 대조한 후속 후보다. 상세 `members/Seunghyun/workspace/session_logs/session_2026-11-29_040.md`. 실제 cppvsdbg, GUI 버튼·토스트, 원격 호스트, VSIX 재생성·설치는 이번에 실행하지 않았다.
+- #041 재검증(HEAD 5fc4b1e, 구현 3fccded). 컴파일된 코어와 VS Code 이벤트 모형에서 A 3건을 재현했다. 실제 TaskRunner를 연결한 R44-02 재현은 그룹 Run과 단독 Run 모두에서 post-build 전·진행 중 Ready 오판을 보였다. 타입 검사·린트 통과, 단위 484, 통합 단일 85(Windows POSIX 전용 1건 건너뜀)·멀티루트 4. 상세 session_2026-11-29_041.md.
