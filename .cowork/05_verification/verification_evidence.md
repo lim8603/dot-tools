@@ -262,3 +262,11 @@
 - `f2f4950..3ad9a97` 소스와 문서 `9da5138` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 483건, 실제 VS Code 통합 단일 루트 78건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
 - 실제 MSBuild 통합에서 일반 공백 및 혼합 NBSP TMP의 Build·Run 경로·Clean 통과. 코어 프로브에서 마지막 pre-build 성공과 Stop이 겹쳐 Build가 차단되고, 이미 프로젝트를 잡은 Run 때문에 Clean 태스크가 시작되지 않는 것을 확인했다.
 - A R40-01~03은 새 취소 계약의 잔여 경계다. B R40-04~06은 `v1.4.0`의 동일 경로를 확인한 이월 후보다. 상세 `members/Seunghyun/workspace/session_logs/session_2026-11-29_038.md`. 회사 솔루션 · 실제 cppvsdbg · 원격 호스트 · GUI 버튼과 토스트 화면 · VSIX 재설치는 이번에 실행하지 않았다.
+
+### EV-029 갱신 — 재리뷰 A 지적 R40-01~03 처리 (세션 #034, 2026-11-29)
+
+- 처리: 빌드 트리 삭제가 경로마다 Stop 확인 · 남긴 트리 경고(R40-01) · 성공한 빌드 뒤와 그룹 멤버 첫 준비 앞 Stop 확인(R40-02) · 사용자 Stop으로 멈춘 그룹 멤버는 「멈춤」으로 알림(R40-03). ADR-027 「재리뷰 #038 후속」. B R40-04~06은 Master 결정으로 다음 세션(이월 백로그).
+- 회귀 통합 `stopDuringPrepare.test.ts` 3건: R40-02 빌드 중 Stop(빌드는 성공) → `prepareRun` · run 없음 · R40-02/03 그룹 멤버가 기본값 처리 중 Stop → `prepareInvocation` 없음, 「사용자가 멈춘 멤버」로 기록 · R40-01 트리 둘 중 첫 삭제 중 Stop → 둘째 유지. **수정 전 코드(`3ad9a97` 소스 + 삭제 메서드 분리만)로 3건 실패 → 수정 후 통과.** VS Code `workspace.fs`가 읽기 전용이라 삭제를 오케스트레이터 메서드 하나로 분리해 시험이 지켜보게 했다(동작 변경 없음).
+- 검증: tsc · eslint · `git diff --check` Pass, unit 483, 통합 단일 81 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `c3ab59a`.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 271.69 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
+- 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg, 원격 확장 호스트, 토스트 화면(R40-03 그룹 알림 문구는 코드로만 — 시험은 「사용자가 멈춘 멤버」 기록까지), 실제 버튼 클릭.
