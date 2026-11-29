@@ -492,30 +492,40 @@ export class Orchestrator {
       return;
     }
     const failed: string[] = [];
+    const kept: string[] = []; // not started because Stop came first (R40-01)
     try {
-    for (const { path: dir } of targets) {
-      try {
-        // Outright, not to the trash. People delete a build tree to rebuild from a clean
-        // slate, so its contents are worthless the moment they agree to this — and the
-        // other reason, getting the disk back, is one the trash actively defeats: a
-        // trashed 3 GB target/ still occupies the disk until someone empties the bin.
-        //
-        // It also keeps the operation inside VS Code. useTrash hands the delete to the
-        // Windows shell, which raises its own dialog — in the shell's language, under an
-        // admin shield — as soon as anything in the tree is locked, which for a .NET
-        // obj/ is whenever the C# extension happens to be running a design-time build.
-        // The safety net is the picker above: it comes before the deletion, not after.
-        await vscode.workspace.fs.delete(vscode.Uri.file(dir), { recursive: true, useTrash: false });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        failed.push(`${displayPath(dir, workspaceRoot)} (${message})`);
+      for (const { path: dir } of targets) {
+        // A Stop starts no further deletion; the one already under way cannot be recalled.
+        if (invocation.stopped) {
+          kept.push(displayPath(dir, workspaceRoot));
+          continue;
+        }
+        try {
+          // Outright, not to the trash. People delete a build tree to rebuild from a clean
+          // slate, so its contents are worthless the moment they agree to this — and the
+          // other reason, getting the disk back, is one the trash actively defeats: a
+          // trashed 3 GB target/ still occupies the disk until someone empties the bin.
+          //
+          // It also keeps the operation inside VS Code. useTrash hands the delete to the
+          // Windows shell, which raises its own dialog — in the shell's language, under an
+          // admin shield — as soon as anything in the tree is locked, which for a .NET
+          // obj/ is whenever the C# extension happens to be running a design-time build.
+          // The safety net is the picker above: it comes before the deletion, not after.
+          await this.removeDirectory(dir);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          failed.push(`${displayPath(dir, workspaceRoot)} (${message})`);
+        }
       }
-    }
     } finally {
       invocation.release();
     }
 
-    if (failed.length > 0) {
+    if (kept.length > 0) {
+      // Say what actually happened, not "deleted" (R40-01).
+      const problems = failed.length > 0 ? ` Could not delete ${failed.join('; ')}.` : '';
+      void vscode.window.showWarningMessage(`DevSwitcher: stopped — kept ${kept.join(', ')}.${problems}`);
+    } else if (failed.length > 0) {
       void vscode.window.showErrorMessage(`DevSwitcher: could not delete ${failed.join('; ')}.`);
     } else {
       void vscode.window.showInformationMessage(
@@ -526,6 +536,12 @@ export class Orchestrator {
     // resolved artifact paths) is stale.
     adapter.invalidateCache(project);
     await this.refresh();
+  }
+
+  /** Delete one build tree outright (deleteBuildTree). Its own method so a test can watch a
+   *  deletion in progress — VS Code's `workspace.fs` cannot be replaced (R40-01). */
+  private async removeDirectory(dir: string): Promise<void> {
+    await vscode.workspace.fs.delete(vscode.Uri.file(dir), { recursive: true, useTrash: false });
   }
 
   /** Whether a path exists and is a directory. False on any stat failure (absent, denied). */
@@ -593,7 +609,7 @@ export class Orchestrator {
     //    gives up at its next step instead of starting what was stopped (R34-03).
     if (!stopped && invocation) {
       invocation.stop();
-      void vscode.window.showInformationMessage(`DevSwitcher: stopping ${project.name} — it will not start.`);
+      void vscode.window.showInformationMessage(`DevSwitcher: stopping ${project.name} — nothing more will start.`);
       stopped = true;
     }
 
@@ -998,6 +1014,11 @@ export class Orchestrator {
           }
           return;
         }
+      }
+      // A Stop that landed as the build succeeded: no path lookup either — it is a step that
+      // starts something (an MSBuild evaluation for VS), ADR-027 (R40-02).
+      if (invocation.stopped) {
+        return;
       }
       // The run path may depend on what the build just used (VS TargetPath, R32-02/03):
       // the adapter looks it up now, asynchronously, and the sync run task reads it.

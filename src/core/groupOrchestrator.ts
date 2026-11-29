@@ -185,6 +185,7 @@ export class GroupOrchestrator {
     // (possibly long) readiness wait; the token drives an AbortSignal threaded into the
     // sequencer and each member's readiness probe.
     const controller = new AbortController();
+    const stoppedMembers = new Set<string>(); // members the user stopped (R40-03)
     const outcome = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -196,7 +197,7 @@ export class GroupOrchestrator {
         const report = (message: string): void => progress.report({ message });
         return sequenceGroup(
           plan.layers,
-          (projectId) => this.startMember(projectId, group, tracked, controller.signal, report),
+          (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers),
           controller.signal,
         );
       },
@@ -210,6 +211,12 @@ export class GroupOrchestrator {
       if (controller.signal.aborted) {
         void vscode.window.showWarningMessage(
           `DevSwitcher: run group "${group.name}" cancelled — started members were stopped.`,
+        );
+      } else if (outcome.failed !== undefined && stoppedMembers.has(outcome.failed)) {
+        // The user's Stop on one member is a stop, not a failure (R40-03).
+        const stoppedName = this.registry.project(outcome.failed)?.name ?? outcome.failed;
+        void vscode.window.showWarningMessage(
+          `DevSwitcher: run group "${group.name}" stopped — "${stoppedName}" was stopped; started members were stopped.`,
         );
       } else {
         // Name the member that failed/timed out its readiness gate, so the fix is obvious.
@@ -266,6 +273,7 @@ export class GroupOrchestrator {
     tracked: StartedTask[],
     signal: AbortSignal,
     report: (message: string) => void,
+    stoppedMembers?: Set<string>,
   ): Promise<MemberHandle> {
     // Already running — an individual Run, or another group — so its per-project lock is
     // held elsewhere. Treat it as ready and don't start or track it: the dependency chain
@@ -322,6 +330,8 @@ export class GroupOrchestrator {
         throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure(phase, result)}`);
       };
 
+      // Stopped or cancelled while the defaults were seeded: no preparation starts (R40-02).
+      goOn();
       // Two-stage adapters (CMake) configure with the overlay first (§7.4 / ADR-014).
       await adapter.prepareInvocation?.(project, selection, config);
       // Adapter veto (ADR-019) — e.g. a CMake library target can be built but never
@@ -400,6 +410,11 @@ export class GroupOrchestrator {
         terminate: () => startedTask.terminate(),
       };
     } catch (error) {
+      // A member the user stopped (Stop on the active project) is reported by runGroup as a
+      // stop, not as a member that failed to become ready (R40-03).
+      if (invocation?.stopped === true) {
+        stoppedMembers?.add(projectId);
+      }
       // A cancel is the user's own doing — runGroup reports it once; no error per member.
       if (!signal.aborted && invocation?.stopped !== true) {
         const message = error instanceof Error ? error.message : String(error);

@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -50,11 +50,14 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       gate = { open: resolve, waiting: true };
     });
   };
+  let buildMs = 0; // how long a build task runs (R40-02)
+  let trees: string[] = []; // the build trees Delete Build Tree offers (R40-01)
   const arm = (name: Step | undefined): void => {
     calls.length = 0;
     gated = name;
     gate = { open: () => {}, waiting: false };
     rmSync(marker, { force: true });
+    buildMs = 0;
   };
   const until = async (done: () => boolean): Promise<void> => {
     const end = Date.now() + 10000;
@@ -96,13 +99,17 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
         folder,
         `svc ${what}`,
         'test',
-        new vscode.ProcessExecution('node', ['-e', '0']),
+        // A build can be made to take a while (R40-02). The task type is not a DevSwitcher
+        // one, so Stop flags the action without terminating it: the build then succeeds.
+        new vscode.ProcessExecution('node', ['-e', what === 'build' && buildMs > 0 ? `setTimeout(() => {}, ${buildMs})` : '0']),
       );
     };
     const fake: LanguageAdapter = {
       id: 'fake',
       displayName: 'Fake',
-      actions: { build: true, runRequiresBuild: true } as ActionCapabilities,
+      actions: { build: true, runRequiresBuild: true, clean: true } as ActionCapabilities,
+      // Two build-tree directories inside the workspace folder (R40-01).
+      buildTreeDirs: async () => trees.map((path) => ({ path, description: 'test tree' })),
       chips: [],
       manifestGlobs: ['**/Cargo.toml'],
       requiredExtensions: [],
@@ -272,5 +279,76 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     gate.open();
     await assert.rejects(member, /cancelled/);
     assert.deepEqual(started(), [], `calls: ${calls.join(', ')}`);
+  });
+
+  // R40-02: a Stop that lands while the build runs (and the build still succeeds) started
+  // prepareRun — a path lookup, an MSBuild evaluation for VS.
+  it('R40-02: Stop during a build that succeeds — no path lookup, no run', async () => {
+    arm(undefined);
+    buildMs = 1500;
+    const o = orchestrator();
+    const run = o.run();
+    await until(() => calls.includes('build'));
+    await o.stop(); // the test task is not a DevSwitcher one: flagged, not terminated
+    await run;
+    assert.deepEqual(calls, ['prepareInvocation', 'validateAction', 'build'], `calls: ${calls.join(', ')}`);
+  });
+
+  // R40-02: a group member stopped while its defaults were seeded still prepared.
+  it('R40-02: group member stopped before its preparation — prepareInvocation never starts', async () => {
+    arm(undefined);
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const stopped = new Set<string>();
+    const member = (new GroupOrchestrator(registry, store, runner) as unknown as {
+      startMember(id: string, g: RunGroup, t: unknown[], s: AbortSignal, r: (m: string) => void, stopped: Set<string>): Promise<unknown>;
+    }).startMember(project.id, groupOf(project), [], new AbortController().signal, () => {}, stopped);
+    void o.stop(); // the member holds the project already; it is seeding its defaults
+    await assert.rejects(member, /cancelled/);
+    assert.ok(!calls.includes('prepareInvocation'), `calls: ${calls.join(', ')}`);
+    // R40-03: the group learns the member was stopped by the user, not that it failed.
+    assert.deepEqual([...stopped], [project.id]);
+  });
+
+  // R40-01: Delete Build Tree took the Stop ("nothing more will start") and went on to delete
+  // the next directory, then reported success.
+  it('R40-01: Stop while one build tree is deleted — the next one is kept', async () => {
+    arm(undefined);
+    const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    trees = [join(root, '.ds-r40-tree-1'), join(root, '.ds-r40-tree-2')];
+    for (const tree of trees) {
+      mkdirSync(tree, { recursive: true });
+    }
+    const settings = vscode.workspace.getConfiguration('devSwitcher');
+    await settings.update('confirmDeleteBuildTree', false, vscode.ConfigurationTarget.Global);
+    let deleteGate: () => void = () => {};
+    const deleting: string[] = [];
+    try {
+      const o = orchestrator();
+      // Watch the deletion through its own method (VS Code's workspace.fs is read-only).
+      const seam = o as unknown as { removeDirectory(dir: string): Promise<void> };
+      const realRemove = seam.removeDirectory.bind(o);
+      seam.removeDirectory = async (dir) => {
+        deleting.push(dir);
+        await new Promise<void>((resolve) => {
+          deleteGate = resolve;
+        });
+        return realRemove(dir);
+      };
+      const removal = o.deleteBuildTree();
+      await until(() => deleting.length === 1);
+      await o.stop();
+      deleteGate();
+      await removal;
+      assert.equal(deleting.length, 1, 'no second deletion started');
+      assert.equal(existsSync(trees[0]), false);
+      assert.equal(existsSync(trees[1]), true, 'the second tree was kept');
+    } finally {
+      await settings.update('confirmDeleteBuildTree', undefined, vscode.ConfigurationTarget.Global);
+      for (const tree of trees) {
+        rmSync(tree, { recursive: true, force: true });
+      }
+      trees = [];
+    }
   });
 });
