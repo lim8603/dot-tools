@@ -3,7 +3,7 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [1.5.0] - 2026-11-27
+## [1.5.0] - 2026-11-29
 
 ### Fixed
 
@@ -39,6 +39,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   solution configuration** for a project inside a solution, exactly as they do on
   `msbuild app.sln` — the project's own configuration then comes from the solution's
   mapping, for Build, Run, Debug and Clean alike.
+- **Stop also stops an action that has not started a task yet** — while it prepares
+  (configure, MSBuild lookup, the run path), checks, or runs its pre-build commands, for
+  every language. Nothing further starts: no next pre-build command, build, run, debugger
+  or build-tree deletion. A run-group member stopped this way is reported as stopped.
+- **One action per project at a time.** While a Build, Run, Debug, Clean, Delete Build Tree
+  or run-group member is still preparing a project, another one for the same project is
+  turned away ("a task is already running"), as it already was while a task ran.
+- **Visual Studio: paths and MSBuild property values with non-breaking or other Unicode
+  spaces reach MSBuild whole** (they go in a response file). A temp folder MSBuild cannot be
+  handed — one with such a space and no plain space — is reported before the build, naming
+  the TMP/TEMP fix.
 
 ### Added
 
