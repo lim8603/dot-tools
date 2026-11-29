@@ -39,10 +39,18 @@ export class Invocation {
    * post-build — makes the member wait for nobody and stop as busy (R40-04).
    */
   get running(): boolean {
-    return this.runningFlag;
+    return this.runningFlag && this.isLive();
   }
 
-  markRunning(): void {
+  /**
+   * The action has handed the project to its program. `isLive` reports, at the moment it is
+   * asked, whether that program still runs — the task's or the session's own state, set in
+   * the event that starts or ends it (R44-02 · R44-05). A flag cleared from a reaction to
+   * the program's end left a tick in which the program was gone yet reported running, and a
+   * run group skipped the project as ready in it.
+   */
+  markRunning(isLive: () => boolean = () => true): void {
+    this.isLive = isLive;
     this.runningFlag = true;
   }
 
@@ -51,6 +59,8 @@ export class Invocation {
   markIdle(): void {
     this.runningFlag = false;
   }
+
+  private isLive: () => boolean = () => true;
 
   /** The action is over — everything it started (task, debug session, post-build) has
    *  ended (R40-05 · R40-06). Idempotent. */

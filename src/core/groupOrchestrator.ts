@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { describeBuildEventFailure, runBuildEvents, type BuildEventsResult } from './buildEvents';
+import { BUILD_EVENT_TASK_TYPE, describeBuildEventFailure, runBuildEvents, type BuildEventsResult } from './buildEvents';
 import { launchDebugSession } from './debugLaunch';
 import { DevSwitcherError } from './errors';
 import type { Invocation } from './invocationGate';
@@ -28,6 +28,11 @@ import type { InvocationConfig, LanguageAdapter, ProjectInfo, ReadinessProbe, Ru
 export class GroupOrchestrator {
   /** groupId -> the still-running started tasks for that group. */
   private readonly running = new Map<string, StartedTask[]>();
+
+  /** projectId -> the readiness of the member a group started for it (its spawn, then its
+   *  port/HTTP gate), while that member runs — another group that skips the project waits
+   *  for it (R46-02). */
+  private readonly readiness = new Map<string, Promise<{ started: boolean }>>();
 
   /** Notified when a group starts/stops (or a member exits), so the UI can re-render (TASK-038). */
   private onChange: () => void = () => {};
@@ -282,8 +287,16 @@ export class GroupOrchestrator {
     // semantics). Only a running program counts: a Build, a Clean, a preparation or a
     // post-build holding the project is not a service to depend on (R40-04 — those used to
     // be skipped as "ready" too), so the member stops as busy below.
+    //
+    // Skipped is not unchecked (R46-02): the member is ready for this group once the group
+    // that started it found it ready — its own port/HTTP gate may still be waiting — and
+    // then once this group's own gate for it passes. A program started on its own (a Run, a
+    // Debug) has no such gate; its spawn is the readiness.
     if (this.taskRunner.invocations.current(projectId)?.running === true) {
-      return { ready: Promise.resolve({ started: true }), terminate: () => {} };
+      const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
+      const prior = untilAborted(this.readiness.get(projectId) ?? Promise.resolve({ started: true }), signal);
+      const name = this.registry.project(projectId)?.name ?? projectId;
+      return { ready: this.gateReadiness(prior, gate, name, signal, report), terminate: () => {} };
     }
     // One action per project, shared with the single-project commands through the TaskRunner
     // (R38-03): a member does not prepare a project another action holds, and a Stop on the
@@ -403,28 +416,29 @@ export class GroupOrchestrator {
         lockKey: startedTask.lockKey,
         ready: startedTask.ready,
         done: startedTask.done,
+        isRunning: () => startedTask.isRunning(),
         terminate: () => {
           stoppedByGroup = true;
           startedTask.terminate();
+          // The program may be over and its post-build running: the group's Stop ends that
+          // too (R44-04) — the member stays in the group until its post-build is over.
+          terminateBuildEvents(projectId, 'post');
         },
       };
       tracked.push(handle);
       // The member keeps the project until the program — and a run member's post-build after
       // it — is over (R40-05 · R40-06), so nothing else starts on the project in between.
       // It reports the program as running only while it runs (R44-02 · R44-05): from the
-      // spawn, not the request, to the exit — another group skips it as ready only then, and
-      // finds it busy before the spawn and during the post-build.
+      // spawn, not the request, to the exit, read from the task or session itself — another
+      // group skips it as ready only then, and finds it busy before the spawn, in the very
+      // event that ends it, and during the post-build.
       handedOver = true;
-      let ended = false;
-      void startedTask.ready.then((ready) => {
-        if (ready.started && !ended) {
-          own.markRunning();
-        }
-      });
+      own.markRunning(() => startedTask.isRunning());
+      const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report);
+      this.readiness.set(projectId, gated); // what another group that skips it waits for (R46-02)
       void (async () => {
         try {
           const result = await startedTask.done;
-          ended = true;
           own.markIdle();
           // A run member's post-build runs after it exits successfully, as an individual
           // Run's — still under the member's claim, so no new action interleaves with it.
@@ -436,14 +450,18 @@ export class GroupOrchestrator {
             }
           }
         } finally {
+          if (this.readiness.get(projectId) === gated) {
+            this.readiness.delete(projectId);
+          }
           own.release();
+          // Out of the group once everything it started is over — the program and the
+          // post-build after it (R44-04): until then the group's Stop still reaches it.
+          this.prune(group.id, tracked, handle);
         }
       })();
-      // Prune when the member exits on its own (crash / one-shot) so `running` reflects reality.
-      void startedTask.done.then(() => this.prune(group.id, tracked, handle));
 
       return {
-        ready: this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report),
+        ready: gated,
         terminate: () => handle.terminate(),
       };
     } catch (error) {
@@ -573,5 +591,32 @@ export class GroupOrchestrator {
   private activeConfig(project: ProjectInfo): InvocationConfig {
     const profile = this.store.getValue(project.id, 'profile');
     return this.store.getInvocation(project.id, typeof profile === 'string' ? profile : 'dev');
+  }
+}
+
+/** `promise`, or not-started as soon as `signal` aborts — a cancelled group stops waiting
+ *  for another group's readiness (R46-02). */
+function untilAborted(promise: Promise<{ started: boolean }>, signal: AbortSignal): Promise<{ started: boolean }> {
+  if (signal.aborted) {
+    return Promise.resolve({ started: false });
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => resolve({ started: false });
+    signal.addEventListener('abort', onAbort, { once: true });
+    void promise.then((result) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(result);
+    });
+  });
+}
+
+/** End the project's running build-event commands of one phase (R44-04). The member holds
+ *  the project through them, so they can only be the member's own. */
+function terminateBuildEvents(projectId: string, phase: 'pre' | 'post'): void {
+  for (const execution of vscode.tasks.taskExecutions) {
+    const def = execution.task.definition as { type?: string; projectId?: string; phase?: string };
+    if (def.type === BUILD_EVENT_TASK_TYPE && def.projectId === projectId && def.phase === phase) {
+      execution.terminate();
+    }
   }
 }

@@ -256,6 +256,10 @@ export interface StartedTask {
   readonly ready: Promise<StartResult>;
   /** Resolves when the task's process exits (or the task ends without one). */
   readonly done: Promise<TaskResult>;
+  /** Whether the program is live right now: spawned (a debug session: identified) and not
+   *  yet ended. Read synchronously from the task's own events, so it turns false in the very
+   *  event that ends it — `done`'s reactions come a tick later (R44-02). */
+  isRunning(): boolean;
   /** Stop the running task (teardown). */
   terminate(): void;
 }

@@ -39,6 +39,20 @@ describe('InvocationGate', () => {
     assert.equal(run.running, false);
   });
 
+  // R44-02 (#042): the program's own state is read when asked — no tick in which a program
+  // that already ended still reports running.
+  it('a running action follows its program at once', () => {
+    const gate = new InvocationGate();
+    const run = gate.claim('p', 'run')!;
+    let live = false;
+    run.markRunning(() => live);
+    assert.equal(run.running, false, 'not spawned yet');
+    live = true;
+    assert.equal(run.running, true);
+    live = false;
+    assert.equal(run.running, false, 'ended — before anyone calls markIdle');
+  });
+
   it('a late release of a finished action never frees the project from the one holding it now', () => {
     const gate = new InvocationGate();
     const first = gate.claim('p', 'run')!;

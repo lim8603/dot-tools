@@ -89,6 +89,8 @@ export class TaskRunner {
     }
 
     const subs: vscode.Disposable[] = [];
+    let spawned = false;
+    let ended = false;
     let settleReady!: (result: StartResult) => void;
     let readySettled = false;
     const ready = new Promise<StartResult>((resolve) => {
@@ -102,6 +104,7 @@ export class TaskRunner {
 
     const done = new Promise<TaskResult>((resolve) => {
       const finish = (result: TaskResult, started: boolean): void => {
+        ended = true;
         settleReady({ started }); // no-op if readiness already resolved
         for (const sub of subs) {
           sub.dispose();
@@ -113,6 +116,7 @@ export class TaskRunner {
         // Readiness (ADR-015): the process spawned — the group may start dependents.
         vscode.tasks.onDidStartTaskProcess((event) => {
           if (event.execution === execution) {
+            spawned = true;
             settleReady({ started: true });
           }
         }),
@@ -136,6 +140,7 @@ export class TaskRunner {
       lockKey,
       ready,
       done,
+      isRunning: () => spawned && !ended,
       terminate: () => execution.terminate(),
     };
   }

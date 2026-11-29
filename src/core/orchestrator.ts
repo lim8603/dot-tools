@@ -547,16 +547,13 @@ export class Orchestrator {
    */
   private async runProgram(invocation: Invocation, task: vscode.Task, project: ProjectInfo): Promise<TaskResult> {
     const started = await this.taskRunner.start(task, project.id);
-    let ended = false;
-    void started.ready.then((ready) => {
-      if (ready.started && !ended) {
-        invocation.markRunning();
-      }
-    });
+    // Read from the task itself, so the spawn and the exit show the moment their events
+    // fire — not a tick later, when a run group could already have skipped the project as
+    // running after its program ended (R44-02, #042).
+    invocation.markRunning(() => started.isRunning());
     try {
       return await started.done;
     } finally {
-      ended = true;
       invocation.markIdle();
     }
   }
@@ -782,7 +779,7 @@ export class Orchestrator {
       // as running (skips it as ready).
       const session = await launchDebugSession(project, debugConfig);
       if (session) {
-        invocation.markRunning();
+        invocation.markRunning(() => session.isRunning());
         handedOver = true;
         void session.done.finally(() => {
           invocation.markIdle();

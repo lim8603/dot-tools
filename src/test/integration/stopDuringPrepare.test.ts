@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -503,5 +504,204 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     await new Promise((r) => setTimeout(r, 500));
     assert.equal(longEnded, false, 'the long session did not end with the short one');
     await long.done;
+  });
+
+  // ─── #042: R46-01 · R44-02 · R44-04 · R46-02 ───
+
+  /** A configuration provider in front of js-debug that drops DevSwitcher's tag (and, asked
+   *  to, renames the session) — what a provider that rebuilds the configuration does (R46-01). */
+  const dropTag = (rename?: string): vscode.Disposable =>
+    vscode.debug.registerDebugConfigurationProvider('node', {
+      resolveDebugConfiguration: (_folder, config) => {
+        const rest: Record<string, unknown> = { ...config };
+        delete rest.__devSwitcherLaunch;
+        return { ...rest, name: rename ?? config.name } as vscode.DebugConfiguration;
+      },
+    });
+
+  // R46-01: with the tag gone, a debuggee still running counted as ended at once — a Build
+  // ran under the debugger, and the group lost the session it had to stop.
+  it('R46-01: tag dropped — a single Debug still holds the project until its session ends', async () => {
+    arm(undefined);
+    debugMs = 2500;
+    const provider = dropTag();
+    try {
+      const runner = new TaskRunner();
+      const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+      await o.debug();
+      await until(() => debugged());
+      assert.equal(runner.invocations.current(project.id)?.running, true, 'found by its name');
+      calls.length = 0;
+      await o.build();
+      assert.equal(calls.length, 0, `turned away under the debugger: ${calls.join(', ')}`);
+      await until(() => runner.invocations.current(project.id) === undefined);
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it('R46-01: tag dropped — a group Debug member is still stopped by the group', async () => {
+    arm(undefined);
+    debugMs = 20000;
+    const provider = dropTag();
+    try {
+      const runner = new TaskRunner();
+      const group: RunGroup = { id: 'group:g', name: 'g', members: [{ projectId: project.id, dependsOn: [], debug: true }] };
+      const tracked: Array<{ terminate(): void }> = [];
+      await starter(new GroupOrchestrator(registry, store, runner))(project.id, group, tracked, new AbortController().signal, () => {});
+      await until(() => debugged());
+      assert.equal(tracked.length, 1, 'the group tracks the session');
+      const stopAt = Date.now();
+      tracked[0].terminate();
+      await until(() => runner.invocations.current(project.id) === undefined);
+      assert.ok(Date.now() - stopAt < 10000, 'the session was stopped, not left to run its 20 s');
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it('R46-01: tag dropped and renamed — the launch does not wait for a session it cannot know', async () => {
+    arm(undefined);
+    debugMs = 1500;
+    const provider = dropTag('renamed by a provider');
+    try {
+      const launched = await launchDebugSession(project, { type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: ['1500'] });
+      assert.ok(launched, 'the debugger started');
+      await launched.done; // at once: told the user it cannot be tracked, held nothing
+      assert.equal(launched.isRunning(), false);
+      await until(() => vscode.debug.activeDebugSession === undefined); // let it finish
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it('R46-01: tag dropped, two launches of one name — each ends with its own session', async () => {
+    arm(undefined);
+    const provider = dropTag();
+    try {
+      const config = (ms: number): vscode.DebugConfiguration => ({ type: 'node', request: 'launch', name: 'Debug svc', program: debuggee, args: [String(ms)] });
+      // The second session runs as `Debug svc 2`: VS Code numbers a name already running.
+      const short = await launchDebugSession(project, config(300));
+      const long = await launchDebugSession(pre, config(4000));
+      assert.ok(short && long, 'both debuggers started');
+      let longEnded = false;
+      void long.done.then(() => {
+        longEnded = true;
+      });
+      await short.done;
+      await new Promise((r) => setTimeout(r, 500));
+      assert.equal(longEnded, false, 'the long session was not taken by the short launch');
+      assert.equal(long.isRunning(), true);
+      await long.done;
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  // R44-02 (#042): the run task's lock went in the event that ended it, the "running" flag a
+  // tick later — a group started in between skipped the project as ready.
+  for (const single of [true, false]) {
+    it(`R44-02: a group started in the event that ends a ${single ? 'single' : 'group'} Run finds the project busy`, async () => {
+      arm(undefined);
+      runMs = 600;
+      const runner = new TaskRunner();
+      const groups = new GroupOrchestrator(registry, store, runner);
+      const first = single
+        ? new Orchestrator(registry, store, new StatusBarController(), runner).run()
+        : starter(groups)(project.id, groupOf(project), [], new AbortController().signal, () => {});
+      await until(() => runner.invocations.current(project.id)?.running === true);
+      let second: Promise<unknown> | undefined;
+      let runningThen: boolean | undefined;
+      const sub = vscode.tasks.onDidEndTaskProcess((event) => {
+        const def = event.execution.task.definition as { what?: string };
+        if (def.what === 'run' && second === undefined) {
+          runningThen = runner.invocations.current(project.id)?.running;
+          second = starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+        }
+      });
+      try {
+        await first;
+        await until(() => second !== undefined);
+        assert.equal(runningThen, false, 'not running in the event that ended it');
+        await assert.rejects(second!, /busy/);
+      } finally {
+        sub.dispose();
+        await until(() => runner.invocations.current(project.id) === undefined);
+      }
+    });
+  }
+
+  // R44-04: a member whose program ended on its own left the group while its post-build
+  // still ran, so the group's Stop said "not running" and the command ran on.
+  it('R44-04: Stop Group ends a member\'s running post-build', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    runMs = 200;
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const group: RunGroup = { id: 'group:post', name: 'post', members: [{ projectId: post.id, dependsOn: [] }] };
+    await store.saveGroup(group);
+    try {
+      await groups.runGroup(group.id);
+      await until(() => said().includes('post1')); // the program exited; its post-build runs
+      assert.equal(groups.isRunning(group.id), true, 'still in the group through its post-build');
+      const stopAt = Date.now();
+      await groups.stopGroup(group.id);
+      await until(() => runner.invocations.current(post.id) === undefined);
+      assert.ok(Date.now() - stopAt < 1200, `the post-build was ended, not waited out (${Date.now() - stopAt} ms)`);
+      assert.equal(groups.isRunning(group.id), false);
+    } finally {
+      await store.deleteGroup(group.id);
+    }
+  });
+
+  // R46-02: a member another group had started was skipped as ready at once — before the
+  // other group's port gate passed, and without this group's own gate.
+  it('R46-02: a skipped shared member waits for the group that started it, then for its own gate', async () => {
+    arm(undefined);
+    runMs = 20000;
+    const freePort = async (): Promise<number> => {
+      const probe = net.createServer();
+      await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+      const { port } = probe.address() as net.AddressInfo;
+      await new Promise((resolve) => probe.close(resolve));
+      return port;
+    };
+    const port = await freePort();
+    const closed = await freePort();
+    const gated = (id: string, gatePort: number, timeoutMs: number): RunGroup => ({
+      id,
+      name: id,
+      members: [{ projectId: project.id, dependsOn: [], readiness: { kind: 'port', port: gatePort, timeoutMs } }],
+    });
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const memberOf = starter(groups);
+    const first = (await memberOf(project.id, gated('group:a', port, 8000), [], new AbortController().signal, () => {})) as {
+      ready: Promise<{ started: boolean }>;
+      terminate(): void;
+    };
+    const server = net.createServer();
+    try {
+      await until(() => runner.invocations.current(project.id)?.running === true);
+      const skipped = await memberOf(project.id, gated('group:b', port, 8000), [], new AbortController().signal, () => {});
+      let skippedReady: boolean | undefined;
+      void skipped.ready.then((r) => {
+        skippedReady = r.started;
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      assert.equal(skippedReady, undefined, 'waits while the first group\'s gate waits');
+      await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+      assert.deepEqual(await first.ready, { started: true });
+      assert.deepEqual(await skipped.ready, { started: true });
+      // Its own gate counts too: the first group's passed, this one's port never opens.
+      const own = await memberOf(project.id, gated('group:c', closed, 800), [], new AbortController().signal, () => {});
+      assert.deepEqual(await own.ready, { started: false });
+      assert.equal(calls.filter((c) => c === 'run').length, 1, `one program for all three: ${calls.join(', ')}`);
+    } finally {
+      server.close();
+      first.terminate();
+      await until(() => runner.invocations.current(project.id) === undefined);
+    }
   });
 });
