@@ -104,8 +104,9 @@ export interface LanguageAdapter {
   listProjects(manifests: vscode.Uri[]): Promise<ProjectInfo[]>;              // 글롭 결과 기반(ADR-006)
 
   // config = 활성 (프로젝트×구성) 호출 오버레이(§7). OQ-002 확정(2026-08-15): 별도 인자로 전달.
-  createBuildTask(project: ProjectInfo, sel: Selection, config: InvocationConfig): vscode.Task;   // actions.build===false면 미호출(ADR-002)
-  createRunTask(project: ProjectInfo, sel: Selection, config: InvocationConfig): vscode.Task;     // config.runArgs 주입(F16)
+  // options.preview = 설정 페이지 미리보기(실행하지 않음) — 어댑터는 이때 아무것도 쓰지 않는다(VS 응답 파일, R36-06). 생략 = 실행할 태스크.
+  createBuildTask(project: ProjectInfo, sel: Selection, config: InvocationConfig, options?: TaskOptions): vscode.Task;   // actions.build===false면 미호출(ADR-002)
+  createRunTask(project: ProjectInfo, sel: Selection, config: InvocationConfig, options?: TaskOptions): vscode.Task;     // config.runArgs 주입(F16)
   createDebugConfig(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<vscode.DebugConfiguration>;
   resolveExecutable(project: ProjectInfo, sel: Selection, config: InvocationConfig): Promise<string>;   // 디버그 전 경로 해석(ADR-005)
 

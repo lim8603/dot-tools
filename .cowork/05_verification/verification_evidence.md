@@ -231,3 +231,13 @@
 - `8f70698..4487c58` 소스와 후속 문서 `4a81357` 검토. 타입 검사 · 린트 · diff 공백 검사 통과. 단위 477건, 실제 VS Code 통합 단일 루트 60건과 멀티루트 4건 통과. Windows에서 POSIX 전용 1건 건너뜀.
 - Windows MSBuild 18.12.3.55912에서 유니코드 타깃과 일반 속성값 전달을 확인했다. 같은 응답 파일 경로를 두 번 넣으면 MSB1013, NBSP가 든 응답 파일 경로는 MSB1022를 재현했다. 평가 중 무효화 뒤 Run과 코어 Stop·취소 경계도 추가 확인했다.
 - R34 항목별 판정, R26·R28·R30·R32 회귀와 네 가지 설계 판단은 `members/Seunghyun/workspace/session_logs/session_2026-11-29_036.md`에 기록했다. R36-01~06 처리와 회귀 검증이 남았다. 회사 솔루션, 실제 cppvsdbg, 원격 호스트, GUI 클릭·토스트 화면과 VSIX 재설치는 이번 검증에서 실행하지 않았다.
+
+### EV-029 갱신 — 재리뷰 지적 R36-01~06 처리 (세션 #034 끝, 2026-11-29)
+
+- 실측(MSBuild 18.12, execFile): 응답 파일 하나에 인자 전체(따옴표 경로 · `-getProperty` · 중첩 `@` · 같은 속성 3회 · `"/t:Build"` · `/m`)를 담으면 모두 명령줄과 같다. 같은 `@` 파일을 두 번 부르면 `MSB1013`.
+- 처리: 호출당 응답 파일 하나(R36-01) · 넘길 수 없는 임시 폴더는 MSBuild 전에 원인과 함께 정지(R36-02) · `prepareRun` 결과를 요청과 함께 전달(R36-03) · 시작하는 동작 앞마다 취소 확인, 단독과 그룹 공통(R36-04) · 프로젝트당 호출 하나(R36-05) · `TaskOptions.preview`로 미리보기는 아무것도 쓰지 않음(R36-06). ADR-026 「다섯 번째 재리뷰 후속」.
+- 회귀 통합: `vsReviewRegressions.test.ts` 4건(실제 MSBuild) — R36-01 NBSP 속성 반복 · R36-02 NBSP 임시 폴더(응답 파일이 필요하면 원인과 함께 정지 · 솔루션 경유 빌드는 성공) · R36-03 `prepareRun` 평가 중 무효화 · R36-06 미리보기 두 번 뒤 임시 폴더 비어 있음(같은 태스크를 실행용으로 만들면 파일 생성). `stopDuringPrepare.test.ts` 확장 12건 — 단독 Run: prepareInvocation · validateAction · prepareRun 대기 중 Stop, Stop 없는 대조 · Debug: 대조(js-debug 실제 시작을 표식 파일로 확인)와 디버그 설정 해석 중 Stop · R36-05 겹친 Run · R36-04 그룹 Run 멤버 2건 · 그룹 Debug 멤버 2건. **수정 전 코드(`4487c58` 소스)로 새 8건 실패 → 수정 후 통과**(그룹 prepareRun 취소와 단독 Stop 경우는 R34에서 이미 해소돼 양쪽 통과).
+- 단위: R36-01 인자 전체 한 파일(10종 문자 · 중첩 `@` · `/t:` · 반복) · R36-02 임시 폴더 검사. **수정 전 코드로 2건 실패 → 수정 후 통과.**
+- 검증: tsc · eslint · `git diff --check` Pass, unit 478, 통합 단일 72 + 1 pending(POSIX 전용), 멀티루트 4. 코드 커밋 `f2f4950`.
+- 패키지: `release/devswitcher-tools-1.5.0.vsix` 재생성 15 files, 271.18 KB. 격리 extensions 폴더 설치 → `lim8603.devswitcher-tools@1.5.0`.
+- 미확인: 회사 솔루션 실사용(Human 몫), 실제 cppvsdbg, 원격 확장 호스트, 토스트 화면, 실제 Stop · 그룹 취소 버튼 클릭(코어 메서드 호출), pre-build 마지막 명령이 성공하는 순간의 Stop(코드 경로만 — 시점을 맞추는 시험은 만들지 않음).
