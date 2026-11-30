@@ -927,6 +927,32 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     await until(() => vscode.debug.activeDebugSession === undefined);
   });
 
+  // R58-01: a group's teardown reached a debug member's handle after its launch was over; the
+  // session had been restarted under the same id (a run the group no longer held), and the old
+  // handle stopped it. A launch that is over stops nothing.
+  it('R58-01: a launch that is over stops nothing — not a session restarted under its id', async () => {
+    arm(undefined);
+    const debug = vscode.debug as unknown as { stopDebugging: (session?: vscode.DebugSession) => Thenable<void> };
+    const original = debug.stopDebugging;
+    const stopped: Array<string | undefined> = [];
+    try {
+      const launched = await launchDebugSession(project, outsideConfig(20000, 'Debug r58-01'));
+      assert.ok(launched && launched.untracked !== true, 'tracked');
+      launched.terminate(); // while it runs, its handle stops it
+      await launched.done;
+      debug.stopDebugging = (session?: vscode.DebugSession) => {
+        stopped.push(session?.id);
+        return Promise.resolve();
+      };
+      launched.terminate(); // a teardown reaching the handle after the launch was over
+      await new Promise((r) => setTimeout(r, 100));
+      assert.deepEqual(stopped, [], 'the old handle asked VS Code to stop nothing');
+    } finally {
+      debug.stopDebugging = original;
+    }
+    await until(() => vscode.debug.activeDebugSession === undefined);
+  });
+
   // R52-03: a finished readiness check of a long-lived shared program stayed attached to its
   // end (and aborted its finished probe then). It lets go as soon as it is over.
   it('R52-03: a finished readiness check stops listening for the program\'s end', async () => {

@@ -62,7 +62,8 @@ export function launchedProjectOf(session: vscode.DebugSession): string | undefi
  * **A Restart is the same session** (R52-01). VS Code restarts a session it does not hand to
  * the adapter (debugpy, cppvsdbg) by ending it and starting it again under the same id and
  * configuration. The launch is over at the end — its handle is done, the project let go, as
- * before — but the session id stays this project's, so the restarted session is still one
+ * before, and its terminate stops nothing more (R58-01) — but the session id stays this
+ * project's, so the restarted session is still one
  * Stop and the Stop button know as the project's. The tag does not stay (R54-01): once the
  * launch found its session, a later session carrying the same tag under another id — the tag
  * copied into an outside configuration — is not this project's.
@@ -144,8 +145,11 @@ export async function launchDebugSession(
     untracked,
     terminate: () => {
       // No captured session → nothing safe to stop: stopDebugging(undefined) would kill
-      // EVERY session, including ones we don't own.
-      if (session) {
+      // EVERY session, including ones we don't own. A launch that is over stops nothing
+      // either (R58-01): its session may have been restarted under the same id — a run this
+      // launch no longer holds (R52-01 kept it the project's for Stop, not for this handle).
+      // A group's teardown reaches handles long after their run ended (R48-02).
+      if (session && !over) {
         void vscode.debug.stopDebugging(session);
       }
     },
