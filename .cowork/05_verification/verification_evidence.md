@@ -370,3 +370,9 @@
 - 실제 Restart는 이 시험 호스트에 debugpy · cppvsdbg가 없어 실행하지 않았다 — VS Code 1.148.0이 같은 세션 객체로 시작 이벤트를 다시 보내는 동작(리뷰 #047 실측 · `debugService.restartSession`)을 시작 이벤트 재생으로 대신했다.
 - 검증: tsc · eslint · `git diff --check` Pass, unit 490, 통합 단일 103 + 1 pending(POSIX 전용) · 멀티루트 4.
 - 미확인: 실제 debugpy · cppvsdbg Restart 뒤 Stop, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 확장 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #048, 2026-11-30)
+
+- 코드 `7b4ee09`, 문서 `7d3950d`. 실제 VS Code 1.148.0·debugpy 2026.6.0·cppvsdbg(cpptools 1.35.6)에서 Restart 후 ID·표식 동일, PID 변경, 활성 프로젝트 Stop 표시 및 종료를 확인했다. 기준 `249b82d`는 두 디버거 모두 표시·종료 실패.
+- 별도 실제 debugpy 새 세션에서 종료된 실행의 표식 복사만으로 Stop 오인을 재현했다(R54-01). 그룹 계획·시퀀서 대조에서 더는 의존하지 않는 서비스 때문에 독립 분기가 정지했다(R54-02). 종료 시 완료된 TCP 검사 abort는 기준 40회, 새 코드 0회.
+- 타입 검사·린트·diff 검사, 단위 490, 통합 단일 103(Windows POSIX 전용 1건 건너뜀)·멀티루트 4 통과. 상세 재현·소유 기록 힙 추정은 `session_2026-11-30_048.md`.
