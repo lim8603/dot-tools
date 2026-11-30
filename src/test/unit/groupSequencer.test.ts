@@ -237,6 +237,36 @@ describe('sequenceGroup', () => {
     });
   }
 
+  // R56-01: the dependency was checked only before its dependent started — the dependent then
+  // prepared and built for a while, its dependency ended meanwhile, and as the last layer it
+  // left the group reporting success with the member running.
+  it('R56-01: a dependency that ends while its dependent (the last layer) comes up fails the group', async () => {
+    const events: string[] = [];
+    const ready = new Map<string, (result: { started: boolean }) => void>();
+    let aAlive = true;
+    const startMember = async (projectId: string): Promise<MemberHandle> => {
+      events.push(`start:${projectId}`);
+      return {
+        ready: new Promise((resolve) => ready.set(projectId, resolve)),
+        stillReady: projectId === 'a' ? () => aAlive : undefined,
+        terminate: () => events.push(`term:${projectId}`),
+      };
+    };
+    const dependencies = new Map<string, string[]>([
+      ['a', []],
+      ['b', ['a']],
+    ]);
+    const run = sequenceGroup([['a'], ['b']], startMember, undefined, dependencies);
+    await settle();
+    ready.get('a')!({ started: true });
+    await settle();
+    assert.ok(events.includes('start:b'), 'a was up when b started');
+    aAlive = false; // a ended while b prepared
+    ready.get('b')!({ started: true });
+    assert.deepEqual(await run, { started: ['b'], aborted: true, failed: 'a', ended: true });
+    assert.ok(events.includes('term:b'), `b is torn down, not left running: ${events.join(', ')}`);
+  });
+
   // ADR-015: a member without a gate is ready at its spawn — it may be one-shot (a migration)
   // and end before its dependents start. No stillReady, no check.
   it('R50-03: a member with no stillReady (one-shot) that ended still lets its dependents start', async () => {
