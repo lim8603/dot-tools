@@ -361,3 +361,12 @@
 - 코드 `c518bce`, 문서 `47852ff`. R50-01~04 원 재현 해소. 실제 VS Code 1.148.0에서 CodeLLDB 1.12.3, debugpy 2026.6.0, Go 확장 0.58.0·Delve 1.27.1, cppvsdbg(cpptools 1.35.6) 첫 시작의 표식 보존을 확인했다. debugpy·cppvsdbg는 Restart 뒤 동일 ID·표식의 세션이 살아 있지만 새 코드의 활성 프로젝트 Stop이 도달하지 않는다(A R52-01).
 - 로컬 TCP와 이벤트 대조에서 앞 단계 서비스 종료 이후의 직접 의존 작업 시작(B R52-02), 완료된 공유 준비 검사 40건의 종료 반응 잔류(A R52-03)를 확인했다.
 - 타입 검사·린트·diff 검사, 단위 488, 통합 단일 101(Windows POSIX 전용 1건 건너뜀)·멀티루트 4 통과. 재현 및 별도 판단은 `session_2026-11-30_047.md`. coreclr·GUI 버튼/경고 렌더링·원격 호스트·VSIX 미검증.
+
+### EV-030 갱신 — 재리뷰 #047 지적 R52-01~03 처리 (세션 #046, 2026-11-30)
+
+- 처리: 표식 · 세션의 주인 기록을 시작이 끝나도 남겨 Restart한 같은 세션을 Stop이 알아봄(R52-01) · 각 층 직전에 앞의 모든 층의 게이트 멤버 · 건너뛴 프로그램을 재확인(R52-02) · `Invocation.onIdle`이 해제 함수를 돌려주고 준비 확인이 끝나면 해제(R52-03). ADR-027 「재리뷰 #047 후속」. 코드 커밋 `7b4ee09`.
+- 회귀: 통합 2건(`stopDuringPrepare.test.ts`) — R52-01 실제 js-debug 세션을 끝낸 뒤 그 세션의 시작 이벤트를 다시 넣으면 Stop의 세션 목록에 다시 들어감 · R52-03 실제 열린 TCP 포트로 준비 확인 5번 → 끝난 뒤 프로그램 끝 대기 등록 0. 단위 3건 — R52-02 1층 A가 2층 준비 중 끝나면 3층 미시작 · `onIdle` 한 번 호출 · 해제한 대기는 바로 풀리고 불리지 않음.
+- **수정 전 코드(`c518bce`)로 대조: R52-01 통합 실패(「the restarted session is still the project's」), R52-02 단위 실패(3층 C를 시작해 C의 준비를 기다리다 시간 초과).** R52-03 통합은 옛 코드에서도 통과 — 옛 코드는 Promise 반응이라 이 시험의 등록 함수를 쓰지 않는다. 옛 누수는 리뷰 #047이 abort 40건으로 재현했고, 이 시험은 새 계약(끝나면 해제)만 확인한다.
+- 실제 Restart는 이 시험 호스트에 debugpy · cppvsdbg가 없어 실행하지 않았다 — VS Code 1.148.0이 같은 세션 객체로 시작 이벤트를 다시 보내는 동작(리뷰 #047 실측 · `debugService.restartSession`)을 시작 이벤트 재생으로 대신했다.
+- 검증: tsc · eslint · `git diff --check` Pass, unit 490, 통합 단일 103 + 1 pending(POSIX 전용) · 멀티루트 4.
+- 미확인: 실제 debugpy · cppvsdbg Restart 뒤 Stop, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 확장 호스트, VSIX.
