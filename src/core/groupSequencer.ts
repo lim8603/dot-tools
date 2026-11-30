@@ -16,8 +16,9 @@ export interface MemberHandle {
   ready: Promise<{ started: boolean }>;
   /** Whether the member is still ready now — for a member that must stay up for its
    *  dependents (a service behind a readiness gate, or another group's program this group
-   *  skipped). Asked when its layer is judged, after every sibling is ready: a member that
-   *  ended while a sibling was still coming up is not ready (R50-03). Absent: its readiness
+   *  skipped). Asked before every later layer starts, once its own layer is ready: a member
+   *  that ended while a sibling or a later layer was still coming up is not ready for what
+   *  comes next (R50-03 · R52-02). Absent: its readiness
    *  holds once given (a member without a gate may be one-shot — ADR-015's spawn readiness). */
   stillReady?(): boolean;
   /** Stop the member (used to tear down already-started members on abort). */
@@ -58,6 +59,7 @@ export async function sequenceGroup(
 ): Promise<SequenceOutcome> {
   const handles: MemberHandle[] = [];
   const started: string[] = [];
+  const ready: Array<{ projectId: string; handle?: MemberHandle }> = []; // earlier layers, all ready
 
   const teardown = (): void => {
     for (const handle of [...handles].reverse()) {
@@ -94,21 +96,25 @@ export async function sequenceGroup(
       return { started, aborted: true, failed: failedStart.projectId };
     }
 
-    // Advance only when the whole layer is ready — and still is: a member that answered ready
-    // early may have ended while a sibling was still coming up (R50-03).
+    // Advance only when the whole layer is ready.
     const readiness = await Promise.all(startedLayer.map((entry) => entry.handle!.ready));
     for (let i = 0; i < readiness.length; i++) {
-      const { projectId, handle } = startedLayer[i];
       if (!readiness[i].started) {
         teardown();
-        return { started, aborted: true, failed: projectId };
+        return { started, aborted: true, failed: startedLayer[i].projectId };
       }
+      started.push(startedLayer[i].projectId);
+    }
+    // …and every member that must stay up still is, right before the next layer starts: one
+    // that answered ready may have ended while a sibling was still coming up (R50-03), or
+    // while a later layer was (R52-02) — a member of any layer after it may depend on it.
+    for (const { projectId, handle } of [...ready, ...startedLayer]) {
       if (handle!.stillReady?.() === false) {
         teardown();
-        return { started, aborted: true, failed: projectId, ended: true };
+        return { started: started.filter((id) => id !== projectId), aborted: true, failed: projectId, ended: true };
       }
-      started.push(projectId);
     }
+    ready.push(...startedLayer);
   }
 
   // A cancel during the last layer that no readiness gate saw (members without a probe

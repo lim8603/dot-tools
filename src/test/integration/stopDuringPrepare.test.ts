@@ -845,6 +845,81 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     }
   });
 
+  // ─── #047: R52-01 · R52-03 (R52-02 is the sequencer's, unit-tested) ───
+
+  // R52-01: VS Code restarts a debugpy / cppvsdbg session by ending it and starting the same
+  // session (same id, same tag) again. The launcher forgot the tag at the end, so the
+  // restarted session was nobody's: no Stop button, and Stop did not reach it.
+  it('R52-01: a restarted session is still the project\'s for Stop', async () => {
+    arm(undefined);
+    const runner = new TaskRunner();
+    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const subs = [
+      vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
+      vscode.debug.onDidTerminateDebugSession((s) => o.noteDebugSessionEnded(s)),
+    ];
+    const seen = watchSessions();
+    const tracked = (): number => (o as unknown as { debugSessions: Map<string, unknown> }).debugSessions.size;
+    try {
+      const launched = await launchDebugSession(project, outsideConfig(20000, 'Debug r52-01'));
+      assert.ok(launched && launched.untracked !== true, 'tracked');
+      const root = seen.started.find((s) => s.parentSession === undefined);
+      assert.ok(root, 'saw the session');
+      // What a Restart does to the session, as seen from here: it ends, and the same session
+      // starts again (VS Code 1.148.0 DebugService.restartSession for an adapter that does not
+      // restart by itself). The end the launch sees; the second start is the event replayed.
+      await vscode.debug.stopDebugging(root);
+      await launched.done; // the launch is over, as before (R52-01 keeps only who owns it)
+      await until(() => tracked() === 0);
+      o.noteDebugSessionStarted(root); // the restarted session's start event
+      assert.equal(tracked(), 1, 'the restarted session is still the project\'s');
+    } finally {
+      seen.dispose();
+      for (const sub of subs) {
+        sub.dispose();
+      }
+    }
+    await until(() => vscode.debug.activeDebugSession === undefined);
+  });
+
+  // R52-03: a finished readiness check of a long-lived shared program stayed attached to its
+  // end (and aborted its finished probe then). It lets go as soon as it is over.
+  it('R52-03: a finished readiness check stops listening for the program\'s end', async () => {
+    arm(undefined);
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    try {
+      const groups = new GroupOrchestrator(registry, store, new TaskRunner()) as unknown as {
+        gateReadiness(
+          spawn: Promise<{ started: boolean }>,
+          readiness: unknown,
+          name: string,
+          signal: AbortSignal,
+          report: (m: string) => void,
+          live: { alive: () => boolean; onEnd: (listener: () => void) => () => void },
+        ): Promise<{ started: boolean }>;
+      };
+      let listening = 0;
+      const live = {
+        alive: () => true,
+        onEnd: () => {
+          listening++;
+          return () => {
+            listening--;
+          };
+        },
+      };
+      for (let i = 0; i < 5; i++) {
+        const result = await groups.gateReadiness(Promise.resolve({ started: true }), { kind: 'port', port, timeoutMs: 5000 }, 'svc', new AbortController().signal, () => {}, live);
+        assert.deepEqual(result, { started: true });
+      }
+      assert.equal(listening, 0, 'every finished check let go of the program\'s end');
+    } finally {
+      server.close();
+    }
+  });
+
   // ─── #045: R50-03 · R50-04 (R50-01 · R50-02 above, with the tag-dropped tests) ───
 
   // R50-03: a program another group started ended while this group probed it with its own

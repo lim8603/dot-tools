@@ -63,14 +63,39 @@ export class Invocation {
 
   private isLive: () => boolean = () => true;
 
-  private settleIdle: () => void = () => {};
+  private idleFlag = false;
 
-  /** Resolves once nothing of this action runs any more — its program ended (markIdle) or the
-   *  action is over (release). Whoever waits on the program without owning it (another
-   *  group's readiness check, R50-03) stops waiting then, instead of at its timeout. */
-  readonly idle: Promise<void> = new Promise((resolve) => {
-    this.settleIdle = resolve;
-  });
+  private readonly idleListeners = new Set<() => void>();
+
+  private settleIdle(): void {
+    if (this.idleFlag) {
+      return;
+    }
+    this.idleFlag = true;
+    const listeners = [...this.idleListeners];
+    this.idleListeners.clear();
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  /**
+   * Call `listener` once nothing of this action runs any more — its program ended (markIdle)
+   * or the action is over (release); at once if that is already so. Whoever waits on the
+   * program without owning it (another group's readiness check, R50-03) stops waiting then,
+   * instead of at its timeout. Returns the way to stop listening: a check that finished first
+   * lets go of its listener at once, not when a long-lived program ends (R52-03).
+   */
+  onIdle(listener: () => void): () => void {
+    if (this.idleFlag) {
+      listener();
+      return () => {};
+    }
+    this.idleListeners.add(listener);
+    return () => {
+      this.idleListeners.delete(listener);
+    };
+  }
 
   /** The action is over — everything it started (task, debug session, post-build) has
    *  ended (R40-05 · R40-06). Idempotent. */

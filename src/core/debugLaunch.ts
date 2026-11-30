@@ -11,11 +11,15 @@ export function launchTagOf(session: vscode.DebugSession): string | undefined {
   return typeof tag === 'string' ? tag : undefined;
 }
 
-/** Launch tag → the project it was started for, while the launch is live. */
+/** Launch tag → the project it was started for. Kept after the launch's session ended
+ *  (R52-01): VS Code's Restart starts the same session again — same id, same configuration,
+ *  so the same tag — and it is still that project's session for Stop. One entry per launch;
+ *  dropped only when the debugger never started. */
 const launchedProjects = new Map<string, string>();
 
-/** Session id → the project of the live launch whose tag it carries. A child session (js-debug
- *  starts one under each launch) may not carry the tag; it is the same launch's through this. */
+/** Session id → the project of the launch whose tag it carries. A child session (js-debug
+ *  starts one under each launch) may not carry the tag; it is the same launch's through this.
+ *  Kept after the session ended, for its Restart (R52-01). */
 const claimedSessions = new Map<string, string>();
 
 /** The project DevSwitcher started this session for — by its launch tag, or a parent's (a
@@ -55,6 +59,12 @@ export function launchedProjectOf(session: vscode.DebugSession): string | undefi
  * end cannot be known — a lock nothing would release — the user is told that Stop and a run
  * group cannot reach it, and a run group reports the member as untracked instead of as run.
  *
+ * **A Restart is the same session** (R52-01). VS Code restarts a session it does not hand to
+ * the adapter (debugpy, cppvsdbg) by ending it and starting it again under the same id and
+ * configuration. The launch is over at the end — its handle is done, the project let go, as
+ * before — but the tag and the session stay this project's, so the restarted session is
+ * still one Stop and the Stop button know as the project's.
+ *
  * undefined when the debugger did not start; subscriptions never outlive a failed start
  * (R44-03 — a rejected startDebugging left them behind).
  */
@@ -69,14 +79,14 @@ export async function launchDebugSession(
   let session: vscode.DebugSession | undefined; // the one settled on once startDebugging returned
   const ended = new Set<string>(); // sessions seen to end — one may end before we settle
   let over = false;
-  /** Nothing more to watch: drop the subscriptions and the session this launch had. */
-  const close = (): void => {
+  /** Nothing more to watch: drop the subscriptions. Who the tag and its session belong to
+   *  stays known (R52-01) — unless the debugger never started, when no session carries it. */
+  const close = (startFailed = false): void => {
     over = true;
     startSub.dispose();
     endSub.dispose();
-    launchedProjects.delete(tag);
-    if (byTag && claimedSessions.get(byTag.id) === project.id) {
-      claimedSessions.delete(byTag.id);
+    if (startFailed) {
+      launchedProjects.delete(tag);
     }
   };
   let finishDone: () => void = () => {};
@@ -105,7 +115,7 @@ export async function launchDebugSession(
     started = await vscode.debug.startDebugging(project.workspaceFolder, tagged);
   } finally {
     if (!started) {
-      close();
+      close(true);
     }
   }
   if (!started) {

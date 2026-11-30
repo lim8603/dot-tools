@@ -165,9 +165,35 @@ describe('sequenceGroup', () => {
     aAlive = false; // a ended while x was still coming up
     ready.get('x')!({ started: true });
     const outcome = await run;
-    assert.deepEqual(outcome, { started: [], aborted: true, failed: 'a', ended: true });
+    assert.deepEqual(outcome, { started: ['x'], aborted: true, failed: 'a', ended: true });
     assert.ok(!events.includes('start:b'), `b must not start on a member that is gone: ${events.join(', ')}`);
     assert.ok(events.includes('term:x'), 'the started sibling is torn down');
+  });
+
+  // R52-02: only the layer just judged was checked — a service of an earlier layer that ended
+  // while a later layer came up still let a member that depends on it start.
+  it('R52-02: a member of an earlier layer that ended before the next layer starts aborts the group', async () => {
+    const events: string[] = [];
+    const ready = new Map<string, (result: { started: boolean }) => void>();
+    let aAlive = true;
+    const startMember = async (projectId: string): Promise<MemberHandle> => {
+      events.push(`start:${projectId}`);
+      return {
+        ready: new Promise((resolve) => ready.set(projectId, resolve)),
+        stillReady: projectId === 'a' ? () => aAlive : undefined,
+        terminate: () => events.push(`term:${projectId}`),
+      };
+    };
+    const run = sequenceGroup([['a'], ['b'], ['c']], startMember);
+    await settle();
+    ready.get('a')!({ started: true });
+    await settle();
+    aAlive = false; // a ended while b was coming up
+    ready.get('b')!({ started: true });
+    const outcome = await run;
+    assert.deepEqual(outcome, { started: ['b'], aborted: true, failed: 'a', ended: true });
+    assert.ok(!events.includes('start:c'), `c (which may depend on a) must not start: ${events.join(', ')}`);
+    assert.ok(events.includes('term:b'), 'b is torn down');
   });
 
   // ADR-015: a member without a gate is ready at its spawn — it may be one-shot (a migration)

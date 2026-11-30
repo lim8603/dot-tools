@@ -323,7 +323,7 @@ export class GroupOrchestrator {
       const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
       const name = this.registry.project(projectId)?.name ?? projectId;
       return {
-        ready: this.gateReadiness(prior, gate, name, signal, report, { alive, ended: owner.idle }),
+        ready: this.gateReadiness(prior, gate, name, signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) }),
         stillReady: alive,
         terminate: () => {},
       };
@@ -477,7 +477,10 @@ export class GroupOrchestrator {
       // A probe that passes after the program ended is not a ready member (R48-03); its end
       // also stops the probe, rather than waiting out the timeout.
       // (An untracked session's end is not known: its probe alone answers.)
-      const live = startedTask.untracked === true ? undefined : { alive: () => startedTask.isRunning(), ended: startedTask.done };
+      const live =
+        startedTask.untracked === true
+          ? undefined
+          : { alive: () => startedTask.isRunning(), onEnd: (listener: () => void) => own.onIdle(listener) };
       const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report, live);
       // What another group that skips it waits for (R46-02) — this run's answer only (R48-03).
       const entry = { owner: own, ready: gated };
@@ -562,8 +565,10 @@ export class GroupOrchestrator {
    * down. If the process never spawned (started:false) the probe is skipped.
    *
    * `live` ties the probe to the run it is about (R48-03): a probe that passes once the
-   * program is gone (`alive()` false) is not ready, and the program's end (`ended`) stops the
-   * probe at once instead of letting it wait out its timeout.
+   * program is gone (`alive()` false) is not ready, and the program's end (`onEnd`) stops the
+   * probe at once instead of letting it wait out its timeout. The probe stops listening for
+   * that end as soon as it is over itself (R52-03): many checks of one long-lived program
+   * must not each stay attached until the program ends.
    */
   private async gateReadiness(
     spawn: Promise<{ started: boolean }>,
@@ -571,7 +576,7 @@ export class GroupOrchestrator {
     projectName: string,
     signal: AbortSignal,
     report: (message: string) => void,
-    live?: { alive: () => boolean; ended?: Promise<unknown> },
+    live?: { alive: () => boolean; onEnd?: (listener: () => void) => () => void },
   ): Promise<{ started: boolean }> {
     const spawned = await spawn;
     if (!spawned.started || !readiness) {
@@ -584,12 +589,13 @@ export class GroupOrchestrator {
     if (signal.aborted) {
       probe.abort();
     }
-    void live?.ended?.then(stop);
+    const stopListening = live?.onEnd?.(stop);
     try {
       const { ready } = await waitForReadiness(readiness, probe.signal);
       return { started: ready && (live?.alive() ?? true) };
     } finally {
       signal.removeEventListener('abort', stop);
+      stopListening?.();
     }
   }
 

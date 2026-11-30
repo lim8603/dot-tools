@@ -54,21 +54,39 @@ describe('InvocationGate', () => {
   });
 
   // R50-03: another group checking a program it skipped had no word of the program's end and
-  // probed it until its timeout. `idle` settles when the program ends, or the action is over.
-  it('idle settles when the program ends, or when the action is released', async () => {
+  // probed it until its timeout. onIdle calls back when the program ends, or the action is over.
+  it('onIdle calls back when the program ends, or when the action is released — once', () => {
     const gate = new InvocationGate();
-    const settled = (invocation: { idle: Promise<void> }): Promise<boolean> =>
-      Promise.race([invocation.idle.then(() => true), new Promise<boolean>((r) => setImmediate(() => r(false)))]);
     const run = gate.claim('p', 'run')!;
     run.markRunning();
-    assert.equal(await settled(run), false, 'running');
+    let calls = 0;
+    run.onIdle(() => calls++);
+    assert.equal(calls, 0, 'running');
     run.markIdle();
-    assert.equal(await settled(run), true, 'the program ended');
+    assert.equal(calls, 1, 'the program ended');
     run.release();
+    assert.equal(calls, 1, 'not again on release');
+    let late = 0;
+    run.onIdle(() => late++);
+    assert.equal(late, 1, 'a listener added once idle is called at once');
     const clean = gate.claim('p', 'clean')!;
-    assert.equal(await settled(clean), false);
+    let cleaned = 0;
+    clean.onIdle(() => cleaned++);
     clean.release();
-    assert.equal(await settled(clean), true, 'released without a program');
+    assert.equal(cleaned, 1, 'released without a program');
+  });
+
+  // R52-03: a check that finished stayed attached to a long-lived program until it ended.
+  it('R52-03: a listener that stopped listening is let go and never called', () => {
+    const gate = new InvocationGate();
+    const run = gate.claim('p', 'run')!;
+    run.markRunning();
+    let calls = 0;
+    const stopListening = run.onIdle(() => calls++);
+    stopListening();
+    assert.equal((run as unknown as { idleListeners: Set<unknown> }).idleListeners.size, 0, 'let go at once');
+    run.markIdle();
+    assert.equal(calls, 0);
   });
 
   it('a late release of a finished action never frees the project from the one holding it now', () => {
