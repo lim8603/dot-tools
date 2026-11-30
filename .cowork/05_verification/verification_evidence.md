@@ -384,3 +384,9 @@
 - **수정 전 코드(`7b4ee09`)로 대조: R54-01 통합 실패(「not the project's」), R54-02 ① 실패(독립 분기 정지), ② 통과(옛 동작도 같음 — 의도대로).**
 - 검증: tsc · eslint · `git diff --check` Pass, unit 492, 통합 단일 104 + 1 pending(POSIX 전용) · 멀티루트 4.
 - 미확인: 실제 debugpy · cppvsdbg로 표식 복사 경로(이 호스트에 없음 — js-debug로 대조), coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 확장 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #049, 2026-11-30)
+
+- 코드 `1f76026`, 문서 `9fd8cc3`. 실제 VS Code 1.148.0·debugpy 2026.6.0·cppvsdbg(cpptools 1.35.6)에서 동일 ID로 Restart 뒤 프로젝트 Stop 표시·종료 통과. 종료된 표식을 복사한 새 ID의 외부 debugpy는 기준에서 Stop이 종료했고 새 코드에서는 생존했다. 실제 js-debug fork와 debugpy subprocess를 부모 체인으로 추적하고 함께 정지했다.
+- 직접 `dependsOn`이 없는 뒤 단계는 진행하고 직접 의존이면 중단했다. 실제 코어·로컬 TCP·태스크 이벤트 대조에서는 마지막 단계의 비동기 준비 중 직접 의존이 끝나도 성공을 보고하고 멤버를 남기는 새 회귀(R56-01)를 재현했다.
+- 타입 검사·린트·diff 검사, 단위 492, 통합 단일 104(Windows POSIX 전용 1건 건너뜀)·멀티루트 4 통과. 상세 `session_2026-11-30_049.md`.
