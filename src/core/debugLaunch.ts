@@ -11,20 +11,20 @@ export function launchTagOf(session: vscode.DebugSession): string | undefined {
   return typeof tag === 'string' ? tag : undefined;
 }
 
-/** Launch tag → the project it was started for. Kept after the launch's session ended
- *  (R52-01): VS Code's Restart starts the same session again — same id, same configuration,
- *  so the same tag — and it is still that project's session for Stop. One entry per launch;
- *  dropped only when the debugger never started. */
+/** Launch tag → the project it was started for, only until the launch finds its session: from
+ *  then on that session's id is the proof (R54-01 — a tag can be copied into another session's
+ *  configuration; a session id VS Code makes new for every start). */
 const launchedProjects = new Map<string, string>();
 
-/** Session id → the project of the launch whose tag it carries. A child session (js-debug
+/** Session id → the project of the launch that found it by its tag. A child session (js-debug
  *  starts one under each launch) may not carry the tag; it is the same launch's through this.
- *  Kept after the session ended, for its Restart (R52-01). */
+ *  Kept after the session ended (R52-01): VS Code's Restart starts the same session again under
+ *  the same id, and it is still that project's for Stop. One entry per launch. */
 const claimedSessions = new Map<string, string>();
 
-/** The project DevSwitcher started this session for — by its launch tag, or a parent's (a
- *  child session under a tagged one is the same launch's), never by its name (R44-01 · R50-01:
- *  a name proves nothing, and Stop acts on what this answers). undefined when not ours. */
+/** The project DevSwitcher started this session for — by the session found by its tag, or a
+ *  parent of it, or by its tag while its launch still looks for it; never by its name (R44-01 ·
+ *  R50-01: a name proves nothing, and Stop acts on what this answers). undefined when not ours. */
 export function launchedProjectOf(session: vscode.DebugSession): string | undefined {
   for (let s: vscode.DebugSession | undefined = session; s !== undefined; s = s.parentSession) {
     const claimed = claimedSessions.get(s.id);
@@ -62,8 +62,10 @@ export function launchedProjectOf(session: vscode.DebugSession): string | undefi
  * **A Restart is the same session** (R52-01). VS Code restarts a session it does not hand to
  * the adapter (debugpy, cppvsdbg) by ending it and starting it again under the same id and
  * configuration. The launch is over at the end — its handle is done, the project let go, as
- * before — but the tag and the session stay this project's, so the restarted session is
- * still one Stop and the Stop button know as the project's.
+ * before — but the session id stays this project's, so the restarted session is still one
+ * Stop and the Stop button know as the project's. The tag does not stay (R54-01): once the
+ * launch found its session, a later session carrying the same tag under another id — the tag
+ * copied into an outside configuration — is not this project's.
  *
  * undefined when the debugger did not start; subscriptions never outlive a failed start
  * (R44-03 — a rejected startDebugging left them behind).
@@ -79,15 +81,13 @@ export async function launchDebugSession(
   let session: vscode.DebugSession | undefined; // the one settled on once startDebugging returned
   const ended = new Set<string>(); // sessions seen to end — one may end before we settle
   let over = false;
-  /** Nothing more to watch: drop the subscriptions. Who the tag and its session belong to
-   *  stays known (R52-01) — unless the debugger never started, when no session carries it. */
-  const close = (startFailed = false): void => {
+  /** Nothing more to watch: drop the subscriptions and the tag. Whose the found session is
+   *  stays known, for its Restart (R52-01). */
+  const close = (): void => {
     over = true;
     startSub.dispose();
     endSub.dispose();
-    if (startFailed) {
-      launchedProjects.delete(tag);
-    }
+    launchedProjects.delete(tag);
   };
   let finishDone: () => void = () => {};
   const done = new Promise<TaskResult>((resolve) => {
@@ -102,6 +102,7 @@ export async function launchDebugSession(
     if (!session && !byTag && launchTagOf(s) === tag) {
       byTag = s;
       claimedSessions.set(s.id, project.id);
+      launchedProjects.delete(tag); // from here the session id is the proof (R54-01)
     }
   });
   const endSub = vscode.debug.onDidTerminateDebugSession((s) => {
@@ -115,7 +116,7 @@ export async function launchDebugSession(
     started = await vscode.debug.startDebugging(project.workspaceFolder, tagged);
   } finally {
     if (!started) {
-      close(true);
+      close();
     }
   }
   if (!started) {

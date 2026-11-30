@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { AdapterRegistry } from '../../core/adapterRegistry';
-import { launchDebugSession } from '../../core/debugLaunch';
+import { launchDebugSession, launchTagOf } from '../../core/debugLaunch';
 import { GroupOrchestrator } from '../../core/groupOrchestrator';
 import { Orchestrator } from '../../core/orchestrator';
 import { StateStore } from '../../core/stateStore';
@@ -874,6 +874,51 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       o.noteDebugSessionStarted(root); // the restarted session's start event
       assert.equal(tracked(), 1, 'the restarted session is still the project\'s');
     } finally {
+      seen.dispose();
+      for (const sub of subs) {
+        sub.dispose();
+      }
+    }
+    await until(() => vscode.debug.activeDebugSession === undefined);
+  });
+
+  // R54-01: keeping the tag for a Restart also let a session started outside, under a new id,
+  // with the tag copied into its configuration, pass for the project's — and Stop ended it.
+  // Once the launch found its session, the session id is the proof, not the tag.
+  it('R54-01: a session started outside with a finished launch\'s tag copied is not the project\'s', async () => {
+    arm(undefined);
+    const o = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+    const subs = [
+      vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
+      vscode.debug.onDidTerminateDebugSession((s) => o.noteDebugSessionEnded(s)),
+    ];
+    const seen = watchSessions();
+    const tracked = (): number => (o as unknown as { debugSessions: Map<string, unknown> }).debugSessions.size;
+    let outside: vscode.DebugSession | undefined;
+    try {
+      const launched = await launchDebugSession(project, outsideConfig(20000, 'Debug r54-01'));
+      assert.ok(launched && launched.untracked !== true, 'tracked');
+      const root = seen.started.find((s) => s.parentSession === undefined);
+      const tag = root ? launchTagOf(root) : undefined;
+      assert.ok(root && tag, 'saw the session and its tag');
+      await vscode.debug.stopDebugging(root);
+      await launched.done;
+      await until(() => tracked() === 0);
+      const before = seen.started.length;
+      assert.ok(
+        await vscode.debug.startDebugging(vscode.workspace.workspaceFolders![0], { ...outsideConfig(20000, 'Debug r54-01 copy'), __devSwitcherLaunch: tag }),
+        'the outside session started',
+      );
+      outside = seen.started.slice(before).find((s) => s.parentSession === undefined);
+      assert.ok(outside && outside.id !== root.id, 'a new session id');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(tracked(), 0, 'not the project\'s: Stop and its button leave it alone');
+      o.noteDebugSessionStarted(root); // the found session's Restart still is (R52-01)
+      assert.equal(tracked(), 1);
+    } finally {
+      if (outside) {
+        await vscode.debug.stopDebugging(outside);
+      }
       seen.dispose();
       for (const sub of subs) {
         sub.dispose();

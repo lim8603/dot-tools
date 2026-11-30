@@ -16,10 +16,10 @@ export interface MemberHandle {
   ready: Promise<{ started: boolean }>;
   /** Whether the member is still ready now — for a member that must stay up for its
    *  dependents (a service behind a readiness gate, or another group's program this group
-   *  skipped). Asked before every later layer starts, once its own layer is ready: a member
-   *  that ended while a sibling or a later layer was still coming up is not ready for what
-   *  comes next (R50-03 · R52-02). Absent: its readiness
-   *  holds once given (a member without a gate may be one-shot — ADR-015's spawn readiness). */
+   *  skipped). Asked right before a member that depends on it starts: one that ended while a
+   *  sibling or a later layer was still coming up is not ready for it (R50-03 · R52-02 ·
+   *  R54-02). Absent: its readiness holds once given (a member without a gate may be one-shot
+   *  — ADR-015's spawn readiness). */
   stillReady?(): boolean;
   /** Stop the member (used to tear down already-started members on abort). */
   terminate(): void;
@@ -33,7 +33,8 @@ export interface SequenceOutcome {
   aborted: boolean;
   /** The member that failed to start (set only when aborted). */
   failed?: string;
-  /** true when `failed` had been ready but ended before its layer was done (R50-03). */
+  /** true when `failed` had been ready but ended before a member that depends on it started
+   *  (R50-03 · R54-02). */
   ended?: boolean;
 }
 
@@ -51,15 +52,22 @@ export interface SequenceOutcome {
  * between layers stops before the next one begins. A cancel during a layer's readiness
  * wait surfaces as a member reporting `started:false` (the injected readiness gate honours
  * the same signal), which aborts and tears down like any failed start.
+ *
+ * `dependencies` (a member → the members it depends on, the group's `dependsOn`) scopes the
+ * check made right before a layer starts (R54-02): a member a member of that layer depends on
+ * must still be ready (`stillReady`) — it may have ended while a later layer came up
+ * (R50-03 · R52-02). A member nothing about to start depends on is not asked: a branch of the
+ * group that does not need it goes on. Without `dependencies`, every earlier member counts.
  */
 export async function sequenceGroup(
   layers: string[][],
   startMember: (projectId: string) => Promise<MemberHandle>,
   signal?: AbortLike,
+  dependencies?: ReadonlyMap<string, readonly string[]>,
 ): Promise<SequenceOutcome> {
   const handles: MemberHandle[] = [];
   const started: string[] = [];
-  const ready: Array<{ projectId: string; handle?: MemberHandle }> = []; // earlier layers, all ready
+  const ready = new Map<string, MemberHandle>(); // members of earlier layers, all were ready
 
   const teardown = (): void => {
     for (const handle of [...handles].reverse()) {
@@ -71,6 +79,16 @@ export async function sequenceGroup(
     if (signal?.aborted) {
       teardown();
       return { started, aborted: true };
+    }
+    // Right before this layer starts, what it depends on must still be up: a member that
+    // answered ready may have ended since — while a sibling or a later layer came up (R50-03 ·
+    // R52-02). Only what this layer depends on (R54-02).
+    const needed = dependencies ? new Set(layer.flatMap((id) => dependencies.get(id) ?? [])) : new Set(ready.keys());
+    for (const projectId of needed) {
+      if (ready.get(projectId)?.stillReady?.() === false) {
+        teardown();
+        return { started: started.filter((id) => id !== projectId), aborted: true, failed: projectId, ended: true };
+      }
     }
     // Start every member in this layer concurrently. A throw becomes an undefined slot.
     const startedLayer = await Promise.all(
@@ -104,17 +122,8 @@ export async function sequenceGroup(
         return { started, aborted: true, failed: startedLayer[i].projectId };
       }
       started.push(startedLayer[i].projectId);
+      ready.set(startedLayer[i].projectId, startedLayer[i].handle!);
     }
-    // …and every member that must stay up still is, right before the next layer starts: one
-    // that answered ready may have ended while a sibling was still coming up (R50-03), or
-    // while a later layer was (R52-02) — a member of any layer after it may depend on it.
-    for (const { projectId, handle } of [...ready, ...startedLayer]) {
-      if (handle!.stillReady?.() === false) {
-        teardown();
-        return { started: started.filter((id) => id !== projectId), aborted: true, failed: projectId, ended: true };
-      }
-    }
-    ready.push(...startedLayer);
   }
 
   // A cancel during the last layer that no readiness gate saw (members without a probe

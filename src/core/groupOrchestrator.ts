@@ -206,6 +206,8 @@ export class GroupOrchestrator {
           plan.layers,
           (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers),
           controller.signal,
+          // Only what a member depends on must still be up when it starts (R54-02, ADR-015).
+          new Map(group.members.map((m) => [m.projectId, m.dependsOn])),
         );
       },
     );

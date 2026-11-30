@@ -196,6 +196,47 @@ describe('sequenceGroup', () => {
     assert.ok(events.includes('term:b'), 'b is torn down');
   });
 
+  // R54-02: checking every earlier layer stopped a branch that never needed the member that
+  // ended, and tore down what it had started. Only what the next members depend on counts.
+  for (const zNeedsA of [false, true]) {
+    it(`R54-02: a gated member that ended stops ${zNeedsA ? 'a member that depends on it' : 'nothing that does not depend on it'}`, async () => {
+      const events: string[] = [];
+      const ready = new Map<string, (result: { started: boolean }) => void>();
+      let aAlive = true;
+      const startMember = async (projectId: string): Promise<MemberHandle> => {
+        events.push(`start:${projectId}`);
+        return {
+          ready: new Promise((resolve) => ready.set(projectId, resolve)),
+          stillReady: projectId === 'a' ? () => aAlive : undefined,
+          terminate: () => events.push(`term:${projectId}`),
+        };
+      };
+      // a and x first; y needs x; z needs y (and a, in the second case).
+      const dependencies = new Map<string, string[]>([
+        ['a', []],
+        ['x', []],
+        ['y', ['x']],
+        ['z', zNeedsA ? ['y', 'a'] : ['y']],
+      ]);
+      const run = sequenceGroup([['a', 'x'], ['y'], ['z']], startMember, undefined, dependencies);
+      await settle();
+      ready.get('a')!({ started: true });
+      ready.get('x')!({ started: true });
+      await settle();
+      aAlive = false; // a ended while y was coming up
+      ready.get('y')!({ started: true });
+      await settle();
+      if (zNeedsA) {
+        assert.deepEqual(await run, { started: ['x', 'y'], aborted: true, failed: 'a', ended: true });
+        assert.ok(!events.includes('start:z'), `z needs a: ${events.join(', ')}`);
+      } else {
+        ready.get('z')!({ started: true });
+        assert.deepEqual(await run, { started: ['a', 'x', 'y', 'z'], aborted: false });
+        assert.ok(!events.some((e) => e.startsWith('term:')), `nothing torn down: ${events.join(', ')}`);
+      }
+    });
+  }
+
   // ADR-015: a member without a gate is ready at its spawn — it may be one-shot (a migration)
   // and end before its dependents start. No stillReady, no check.
   it('R50-03: a member with no stillReady (one-shot) that ended still lets its dependents start', async () => {
