@@ -74,7 +74,7 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
-2. **TASK-079 #051 재리뷰 후속** — `session_2026-11-30_051.md`와 EV-030의 R60-01을 확인한다. 조치 범위와 v1.5.1 게시 여부는 Human 판단.
+2. **TASK-079 R60-01 처리 → 재리뷰** — Master 결정(#046 마감 때): 다음 세션에 고치고 재리뷰. 방법(Master에 제안한 그대로): `taskRunner.ts` `start()`의 Run 핸들 `terminate`가 `ended` 뒤에는 아무것도 하지 않게 — R58-01(디버그 핸들)과 같은 원칙. 아직 spawn을 기다리는 태스크의 취소 · 같은 점유의 post-build 종료는 유지. 근거 `session_2026-11-30_051.md` · EV-030. 리뷰 세션 `a9c920e2`는 마감 — 재리뷰는 새 Codex 작업자(CLAUDE.md 절차 5). 작업 트리에 #051 작업자가 Master 요청으로 고친 시험 3파일(상태바 정리, 미커밋 · tsc · eslint 통과 · 통합 미실행)이 있다 — 먼저 통합을 돌려 확인한 뒤 따로 커밋.
 3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -137,7 +137,7 @@
 
 ## AI 핸드오프 메모
 
-- TASK-079 재개는 #051 재리뷰의 R60-01에서 시작한다. 브랜치 `fix/group-hand-off`, 검토 코드 `6021893`, 문서 `586214d`. v1.5.1 미게시.
+- TASK-079 재개는 R60-01 처리부터(위 「다음 시작점」 2). 브랜치 `fix/group-hand-off`, 코드 `6021893`. v1.5.1 미게시. 작업 트리의 미커밋 시험 3파일(#051 작업자, 상태바 정리)을 먼저 확인.
 - **리뷰 요청 · 회신은 Orca 메일로 자동화(#032, `tooling_environment_guide.md` §6).** 개발 세션이 요청서를 쓰면 그 턴에 같은 프로젝트의 리뷰 세션(기본 Codex)에 `orchestration send --type question`으로 보내고 턴을 끝낸다. 리뷰 세션은 새 로그 + `orchestration reply`로 회신. 첫 왕복: #032 → #033(`msg_81c941473700` → 회신 `msg_aabd39b5ec96`). 명령은 `CLAUDE.md` · `AGENTS.md`.
 - 패키징은 `npm run package:vsix`(@vscode/vsce). `npx vsce`는 옛 패키지 vsce@2.15.0을 받아오니 쓰지 않는다.
 - 이전 완료 메모는 state_archive.md의 #040 이관분 참조.
