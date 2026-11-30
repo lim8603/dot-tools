@@ -412,3 +412,9 @@
 - **수정 전 코드(`af045d9`의 런처)로 대조: 실패(끝난 핸들이 stopDebugging 호출).** 실제 debugpy Restart 경로는 이 호스트에 debugpy가 없어 다시 돌리지 않았다(리뷰 #050이 재현).
 - 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 105 + 1 pending(POSIX 전용) · 멀티루트 4.
 - 미확인: 실제 debugpy · cppvsdbg Restart 뒤 그룹 해체, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 확장 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #051, 2026-11-30)
+
+- 검토 범위 `3fee8e7..586214d`, 코드 `6021893`. 실제 VS Code 1.148.0·debugpy 2026.6.0에서 그룹 A의 TCP 게이트 통과 후 B 준비를 멈추고 A를 Restart했다. 같은 세션 ID·새 PID와 원래 A 점유 해제를 확인했다. B 준비 재개 뒤 그룹은 의존 실패를 보고하고 B를 종료했다. A의 새 PID와 포트는 살아 있었고, 활성 프로젝트 Stop으로 닫혔다(R58-01 해소, R52-01 유지). `3fee8e7`의 디버그 런처로 같은 경로를 대조하자 해체가 Restart한 A까지 종료했다. Restart 없이 A를 끝내도 B 해체와 실패 보고를 확인했다(R56-01).
+- **R60-01 · B(중간)**. 그룹 Run A 종료와 점유 해제 뒤, B 준비 중 단독 Run A를 시작했다. 실제 VS Code가 별도 실행 객체에 같은 태스크 ID를 부여했다. 그룹 해체가 B와 새 A를 종료했다. `3fee8e7`의 경로에서도 재현됐고, 외부 하네스에서 완료된 핸들의 `terminate()`만 막은 대조에서는 B가 종료되고 새 A가 남았다. 건너뛴 A는 같은 태스크 ID로 재실행해도 그룹 해체 후 살아 있었다.
+- `npm run check-types`·`npm run lint`·`git diff --check 3fee8e7..586214d` 통과. 단위 493, 실제 VS Code 통합 단일 105(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4 통과. cppvsdbg의 Restart 뒤 그룹 해체, coreclr 표식 보존, GUI 직접 조작·렌더링, 원격 호스트, VSIX는 미검증. 상세 `session_2026-11-30_051.md`.
