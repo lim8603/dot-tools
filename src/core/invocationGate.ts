@@ -58,15 +58,26 @@ export class Invocation {
    *  is nothing running to depend on any more (R44-02). */
   markIdle(): void {
     this.runningFlag = false;
+    this.settleIdle();
   }
 
   private isLive: () => boolean = () => true;
+
+  private settleIdle: () => void = () => {};
+
+  /** Resolves once nothing of this action runs any more — its program ended (markIdle) or the
+   *  action is over (release). Whoever waits on the program without owning it (another
+   *  group's readiness check, R50-03) stops waiting then, instead of at its timeout. */
+  readonly idle: Promise<void> = new Promise((resolve) => {
+    this.settleIdle = resolve;
+  });
 
   /** The action is over — everything it started (task, debug session, post-build) has
    *  ended (R40-05 · R40-06). Idempotent. */
   release(): void {
     if (!this.released) {
       this.released = true;
+      this.settleIdle();
       this.onRelease(this);
     }
   }

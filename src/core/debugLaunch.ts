@@ -14,40 +14,16 @@ export function launchTagOf(session: vscode.DebugSession): string | undefined {
 /** Launch tag → the project it was started for, while the launch is live. */
 const launchedProjects = new Map<string, string>();
 
-/** Session id → the project of the live launch that took it as its own, whichever way it
- *  was found (its tag, or its name when the tag was lost — R46-01). */
+/** Session id → the project of the live launch whose tag it carries. A child session (js-debug
+ *  starts one under each launch) may not carry the tag; it is the same launch's through this. */
 const claimedSessions = new Map<string, string>();
 
-/** Configuration name → how many launches of that name are still waiting for their session.
- *  A name names a session only when one launch waits for it (R48-01). */
-const waitingByName = new Map<string, number>();
-
-/** One more (+1) or one fewer (-1) launch waiting under this name. */
-function countWaiting(name: string, delta: 1 | -1): void {
-  const count = (waitingByName.get(name) ?? 0) + delta;
-  if (count > 0) {
-    waitingByName.set(name, count);
-  } else {
-    waitingByName.delete(name);
-  }
-}
-
-/** Whether a live launch has taken this session or a session above it (its parent chain). */
-function takenLine(session: vscode.DebugSession): boolean {
-  for (let s: vscode.DebugSession | undefined = session; s !== undefined; s = s.parentSession) {
-    if (claimedSessions.has(s.id)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** The project DevSwitcher started this session for — by the launch that took it, or by its
- *  launch tag, never by its name alone (R44-01: Stop and the session list matched by name
- *  too). undefined when not ours. */
+/** The project DevSwitcher started this session for — by its launch tag, or a parent's (a
+ *  child session under a tagged one is the same launch's), never by its name (R44-01 · R50-01:
+ *  a name proves nothing, and Stop acts on what this answers). undefined when not ours. */
 export function launchedProjectOf(session: vscode.DebugSession): string | undefined {
   for (let s: vscode.DebugSession | undefined = session; s !== undefined; s = s.parentSession) {
-    const claimed = claimedSessions.get(s.id); // a child of a taken session is the same launch's
+    const claimed = claimedSessions.get(s.id);
     if (claimed !== undefined) {
       return claimed;
     }
@@ -64,23 +40,20 @@ export function launchedProjectOf(session: vscode.DebugSession): string | undefi
  * project until their session ends (ADR-027) — a debug session is not a task, so no task
  * lock covers it.
  *
- * Which session is the launch's own, in order:
- * 1. **Its tag** (R44-01) — a configuration attribute DevSwitcher adds, which VS Code hands
- *    back on `session.configuration`. A name can change (a debugger's resolver may rename the
- *    session) and two launches can share one (two folders with a project of the same name);
- *    the tag is unique. A child session (js-debug starts one) inherits it; the first counts.
- * 2. **Its name, when the tag was lost** (R46-01) — a configuration provider may rebuild the
- *    configuration without attributes it does not know. Then an untagged session of exactly
- *    the launch's name is taken, and only while this is the one launch waiting under that
- *    name (R48-01): a name is no proof of ownership once two launches could claim it, nor is
- *    VS Code's numbering of a repeated name (`Debug svc 2` may be another project's real
- *    name). Never a session another launch has taken, nor a child of one. A tagged session
- *    that starts later still wins over a name match.
- * 3. **Neither** — no session can be told to be this launch's (the tag dropped and the
- *    session renamed, or two launches of one name waiting at once). Its end cannot be known,
- *    so the project is not held for it — a lock nothing would release — and the handle says
- *    so (`untracked`): the user is told that Stop and a run group cannot reach the session,
- *    and a run group reports the member as untracked instead of as run (R48-01).
+ * The launch's own session is the one carrying **its tag** (R44-01) — a configuration
+ * attribute DevSwitcher adds, which VS Code hands back on `session.configuration`. A name can
+ * change (a debugger's resolver may rename the session) and two launches can share one (two
+ * folders with a project of the same name); the tag is unique. A child session (js-debug
+ * starts one) inherits it, or hangs under the tagged one; the first tagged session counts.
+ *
+ * **No tag, no session** (R50-01 · R50-02). A configuration provider may rebuild the
+ * configuration without attributes it does not know. Then nothing tells this launch's session
+ * from any other: a session of the launch's exact name may be one started outside DevSwitcher
+ * in the same moment, and the right to stop a session is never taken on a guess (finding it
+ * by name — R46-01 · R48-01 — let a group's Stop, and then a project's Stop, end a session
+ * that was not ours). The launch is `untracked`: the project is not held for a session whose
+ * end cannot be known — a lock nothing would release — the user is told that Stop and a run
+ * group cannot reach it, and a run group reports the member as untracked instead of as run.
  *
  * undefined when the debugger did not start; subscriptions never outlive a failed start
  * (R44-03 — a rejected startDebugging left them behind).
@@ -92,33 +65,19 @@ export async function launchDebugSession(
   const tag = randomUUID();
   const tagged: vscode.DebugConfiguration = { ...debugConfig, [LAUNCH_TAG]: tag };
   launchedProjects.set(tag, project.id);
-  countWaiting(debugConfig.name, 1);
-  let waiting = true;
-  const stopWaiting = (): void => {
-    if (waiting) {
-      waiting = false;
-      countWaiting(debugConfig.name, -1);
-    }
-  };
   let byTag: vscode.DebugSession | undefined; // the first session carrying this launch's tag
-  let byName: vscode.DebugSession | undefined; // the first untaken, untagged one of its name
   let session: vscode.DebugSession | undefined; // the one settled on once startDebugging returned
   const ended = new Set<string>(); // sessions seen to end — one may end before we settle
   let over = false;
-  const letGo = (s: vscode.DebugSession | undefined): void => {
-    if (s && claimedSessions.get(s.id) === project.id) {
-      claimedSessions.delete(s.id);
-    }
-  };
-  /** Nothing more to watch: drop the subscriptions and whatever this launch had taken. */
+  /** Nothing more to watch: drop the subscriptions and the session this launch had. */
   const close = (): void => {
     over = true;
-    stopWaiting();
     startSub.dispose();
     endSub.dispose();
     launchedProjects.delete(tag);
-    letGo(byTag);
-    letGo(byName);
+    if (byTag && claimedSessions.get(byTag.id) === project.id) {
+      claimedSessions.delete(byTag.id);
+    }
   };
   let finishDone: () => void = () => {};
   const done = new Promise<TaskResult>((resolve) => {
@@ -130,21 +89,8 @@ export async function launchDebugSession(
     };
   });
   const startSub = vscode.debug.onDidStartDebugSession((s) => {
-    if (session || byTag) {
-      return; // settled, or the tag already named the session exactly
-    }
-    const sTag = launchTagOf(s);
-    if (sTag === tag) {
+    if (!session && !byTag && launchTagOf(s) === tag) {
       byTag = s;
-      claimedSessions.set(s.id, project.id);
-      letGo(byName); // the name match was a guess; the tag is not
-      byName = undefined;
-    } else if (!byName && sTag === undefined && s.name === debugConfig.name && waitingByName.get(debugConfig.name) === 1 && !takenLine(s)) {
-      // The name fallback (R46-01): exactly the launch's name, only while this launch alone
-      // waits under it (R48-01), and only an untagged session that no launch has taken — nor
-      // the parent above it: js-debug starts a child session under each launch's, and a
-      // later launch must not take another launch's child for its own.
-      byName = s;
       claimedSessions.set(s.id, project.id);
     }
   });
@@ -165,14 +111,13 @@ export async function launchDebugSession(
   if (!started) {
     return undefined;
   }
-  stopWaiting();
-  session = byTag ?? byName;
+  session = byTag;
   const untracked = session === undefined;
   if (!session) {
-    // Neither tag nor name found a session: its end cannot be known, so do not keep the
-    // project waiting for it — and say so, rather than pass the start off as an end.
+    // No session carries the tag: its end cannot be known, so do not keep the project
+    // waiting for it — and say so, rather than pass the start off as an end.
     void vscode.window.showWarningMessage(
-      `DevSwitcher: cannot tell which debug session is ${project.name}'s (its debugger dropped DevSwitcher's tag, and its name does not tell it apart) — the project is not held while it runs, and Stop or a run group cannot stop it.`,
+      `DevSwitcher: cannot tell which debug session is ${project.name}'s (its debugger dropped DevSwitcher's tag) — the project is not held while it runs, and Stop or a run group cannot stop it.`,
     );
     finishDone();
   } else if (ended.has(session.id)) {

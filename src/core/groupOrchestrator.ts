@@ -210,35 +210,41 @@ export class GroupOrchestrator {
       },
     );
 
+    // A member whose debug session cannot be told apart started, but is neither over nor
+    // stoppable by the group — the group's result says so, not only "ran" (R48-01), and an
+    // aborted group does not claim to have stopped it (R50-04).
+    const untrackedNames = [...untrackedMembers].map((id) => `"${this.registry.project(id)?.name ?? id}"`);
+
     if (outcome.aborted) {
       // sequenceGroup already terminated the members it started; drop the group entry
       // (the terminated tasks' done handlers also prune, but be explicit for state).
       this.running.delete(groupId);
       this.onChange();
+      const stopped =
+        untrackedNames.length === 0
+          ? 'started members were stopped'
+          : `started members were stopped, except ${untrackedNames.join(', ')} — its debug session could not be tracked; stop it in the debugger`;
       if (controller.signal.aborted) {
-        void vscode.window.showWarningMessage(
-          `DevSwitcher: run group "${group.name}" cancelled — started members were stopped.`,
-        );
+        void vscode.window.showWarningMessage(`DevSwitcher: run group "${group.name}" cancelled — ${stopped}.`);
       } else if (outcome.failed !== undefined && stoppedMembers.has(outcome.failed)) {
         // The user's Stop on one member is a stop, not a failure (R40-03).
         const stoppedName = this.registry.project(outcome.failed)?.name ?? outcome.failed;
         void vscode.window.showWarningMessage(
-          `DevSwitcher: run group "${group.name}" stopped — "${stoppedName}" was stopped; started members were stopped.`,
+          `DevSwitcher: run group "${group.name}" stopped — "${stoppedName}" was stopped; ${stopped}.`,
         );
       } else {
         // Name the member that failed/timed out its readiness gate, so the fix is obvious.
         const failedName = outcome.failed ? this.registry.project(outcome.failed)?.name ?? outcome.failed : undefined;
-        const why = failedName ? ` — "${failedName}" did not become ready` : '';
-        void vscode.window.showErrorMessage(
-          `DevSwitcher: run group "${group.name}" aborted${why}; started members were stopped.`,
-        );
+        const why = failedName === undefined
+          ? ''
+          : outcome.ended === true
+            ? ` — "${failedName}" was ready, then ended while the group was still starting`
+            : ` — "${failedName}" did not become ready`;
+        void vscode.window.showErrorMessage(`DevSwitcher: run group "${group.name}" aborted${why}; ${stopped}.`);
       }
       return;
     }
 
-    // A member whose debug session cannot be told apart started, but is neither over nor
-    // stoppable by the group — the group's result says so, not only "ran" (R48-01).
-    const untrackedNames = [...untrackedMembers].map((id) => `"${this.registry.project(id)?.name ?? id}"`);
     const say = (message: string): void => {
       if (untrackedNames.length > 0) {
         void vscode.window.showWarningMessage(
@@ -304,7 +310,9 @@ export class GroupOrchestrator {
     // then once this group's own gate for it passes. A program started on its own (a Run, a
     // Debug) has no such gate; its spawn is the readiness. Each answer counts only while the
     // run it was about still runs (R48-03): a program that ended while this group waited is
-    // not ready, however late a probe of it succeeds.
+    // not ready, however late a probe of it succeeds. Its end also stops this group's own
+    // probe of it at once, and a skipped program that ends after it answered ready, while
+    // its layer still waits on a sibling, is not ready either (R50-03).
     const running = this.taskRunner.invocations.current(projectId);
     if (running?.running === true) {
       const owner = running;
@@ -314,7 +322,11 @@ export class GroupOrchestrator {
         .then((result) => (result.started && !alive() ? { started: false } : result));
       const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
       const name = this.registry.project(projectId)?.name ?? projectId;
-      return { ready: this.gateReadiness(prior, gate, name, signal, report, { alive }), terminate: () => {} };
+      return {
+        ready: this.gateReadiness(prior, gate, name, signal, report, { alive, ended: owner.idle }),
+        stillReady: alive,
+        terminate: () => {},
+      };
     }
     // One action per project, shared with the single-project commands through the TaskRunner
     // (R38-03): a member does not prepare a project another action holds, and a Stop on the
@@ -498,6 +510,10 @@ export class GroupOrchestrator {
 
       return {
         ready: gated,
+        // A gated member is a service its dependents need up (R48-03): one that ended while a
+        // sibling was still coming up is not ready when its layer is judged (R50-03). A member
+        // without a gate may be one-shot — its spawn stays its readiness (ADR-015).
+        stillReady: member?.readiness !== undefined && live !== undefined ? live.alive : undefined,
         terminate: () => handle.terminate(),
       };
     } catch (error) {

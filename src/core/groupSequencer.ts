@@ -14,6 +14,12 @@ export interface MemberHandle {
    *  declares one, its readiness probe passed (MS-018 / ADR-018) — or `started:false` when
    *  it fails to start / times out / is cancelled. */
   ready: Promise<{ started: boolean }>;
+  /** Whether the member is still ready now — for a member that must stay up for its
+   *  dependents (a service behind a readiness gate, or another group's program this group
+   *  skipped). Asked when its layer is judged, after every sibling is ready: a member that
+   *  ended while a sibling was still coming up is not ready (R50-03). Absent: its readiness
+   *  holds once given (a member without a gate may be one-shot — ADR-015's spawn readiness). */
+  stillReady?(): boolean;
   /** Stop the member (used to tear down already-started members on abort). */
   terminate(): void;
 }
@@ -26,6 +32,8 @@ export interface SequenceOutcome {
   aborted: boolean;
   /** The member that failed to start (set only when aborted). */
   failed?: string;
+  /** true when `failed` had been ready but ended before its layer was done (R50-03). */
+  ended?: boolean;
 }
 
 /**
@@ -86,15 +94,20 @@ export async function sequenceGroup(
       return { started, aborted: true, failed: failedStart.projectId };
     }
 
-    // Advance only when the whole layer is ready.
+    // Advance only when the whole layer is ready — and still is: a member that answered ready
+    // early may have ended while a sibling was still coming up (R50-03).
     const readiness = await Promise.all(startedLayer.map((entry) => entry.handle!.ready));
     for (let i = 0; i < readiness.length; i++) {
-      if (readiness[i].started) {
-        started.push(startedLayer[i].projectId);
-      } else {
+      const { projectId, handle } = startedLayer[i];
+      if (!readiness[i].started) {
         teardown();
-        return { started, aborted: true, failed: startedLayer[i].projectId };
+        return { started, aborted: true, failed: projectId };
       }
+      if (handle!.stillReady?.() === false) {
+        teardown();
+        return { started, aborted: true, failed: projectId, ended: true };
+      }
+      started.push(projectId);
     }
   }
 

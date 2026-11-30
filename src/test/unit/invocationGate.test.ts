@@ -53,6 +53,24 @@ describe('InvocationGate', () => {
     assert.equal(run.running, false, 'ended — before anyone calls markIdle');
   });
 
+  // R50-03: another group checking a program it skipped had no word of the program's end and
+  // probed it until its timeout. `idle` settles when the program ends, or the action is over.
+  it('idle settles when the program ends, or when the action is released', async () => {
+    const gate = new InvocationGate();
+    const settled = (invocation: { idle: Promise<void> }): Promise<boolean> =>
+      Promise.race([invocation.idle.then(() => true), new Promise<boolean>((r) => setImmediate(() => r(false)))]);
+    const run = gate.claim('p', 'run')!;
+    run.markRunning();
+    assert.equal(await settled(run), false, 'running');
+    run.markIdle();
+    assert.equal(await settled(run), true, 'the program ended');
+    run.release();
+    const clean = gate.claim('p', 'clean')!;
+    assert.equal(await settled(clean), false);
+    clean.release();
+    assert.equal(await settled(clean), true, 'released without a program');
+  });
+
   it('a late release of a finished action never frees the project from the one holding it now', () => {
     const gate = new InvocationGate();
     const first = gate.claim('p', 'run')!;

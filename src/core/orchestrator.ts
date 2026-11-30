@@ -67,15 +67,10 @@ export class Orchestrator {
 
   /** Our live debug sessions (session.id → the project it debugs). Tracked from the
    *  debug start/end events (wired in extension.ts) because `vscode.debug.activeDebugSession`
-   *  is stale in the terminate event, so polling it would leave the Stop button stuck on. */
+   *  is stale in the terminate event, so polling it would leave the Stop button stuck on.
+   *  Only sessions DevSwitcher launched — known by their launch tag at the start event
+   *  (R50-01): Stop ends what is here, and a name is no proof a session is ours. */
   private readonly debugSessions = new Map<string, { session: vscode.DebugSession; projectId: string }>();
-
-  /** Who a tracked session belongs to, asked when it matters (R48-04): the launch that took
-   *  it, once it has — the start event that recorded `projectId` can come before the launch
-   *  takes an untagged session, and named a same-named project in another folder. */
-  private debugSessionOwner(entry: { session: vscode.DebugSession; projectId: string }): string {
-    return launchedProjectOf(entry.session) ?? entry.projectId;
-  }
 
   constructor(
     private readonly registry: AdapterRegistry,
@@ -593,9 +588,8 @@ export class Orchestrator {
    *    surface the termination as a build/run failure.
    * 2. **An active debug session** — debug sessions are NOT tasks (they don't appear in
    *    `vscode.tasks.taskExecutions`), so a `Debug` started with Ctrl+Alt+D would otherwise
-   *    report "nothing running". We stop the active debug session when it is ours: every
-   *    adapter names its config `Debug <project name>` and we launch it in the project's
-   *    workspace folder, so match on that.
+   *    report "nothing running". We stop the project's debug sessions DevSwitcher launched —
+   *    known by their launch tag, not by their name (R50-01).
    */
   async stop(): Promise<void> {
     const activeId = this.store.activeProjectId;
@@ -624,9 +618,8 @@ export class Orchestrator {
 
     // Debug sessions live outside the task system — stop the tracked session(s) we started
     // for this project (see debugSessions).
-    for (const entry of this.debugSessions.values()) {
-      const { session } = entry;
-      if (this.debugSessionOwner(entry) === activeId) {
+    for (const { session, projectId } of this.debugSessions.values()) {
+      if (projectId === activeId) {
         await vscode.debug.stopDebugging(session);
         stopped = true;
       }
@@ -646,26 +639,13 @@ export class Orchestrator {
     }
   }
 
-  /** The scanned project a debug session belongs to — by exact config name (`Debug <name>`,
-   *  every adapter's naming) first, else any `Debug …` session in a project's folder. */
+  /** The scanned project a debug session belongs to — only a session DevSwitcher launched,
+   *  named exactly by its launch tag (R44-01). A session started some other way is not ours
+   *  to stop, whatever it is called (R50-01): matching `Debug <name>` or a project's folder
+   *  gave Stop a session of the same name in another folder, or one the user started. */
   private projectForDebugSession(session: vscode.DebugSession): ProjectInfo | undefined {
-    // A session DevSwitcher launched carries its own tag — that names the project exactly,
-    // whatever the session is called (R44-01). The name rules below stay for sessions
-    // started some other way.
     const launched = launchedProjectOf(session);
-    if (launched !== undefined) {
-      return this.registry.project(launched);
-    }
-    const projects = this.registry.getProjects();
-    const byName = projects.find((p) => session.name === `Debug ${p.name}`);
-    if (byName) {
-      return byName;
-    }
-    if (!session.name.startsWith('Debug ')) {
-      return undefined;
-    }
-    const folder = session.workspaceFolder?.uri.toString();
-    return folder ? projects.find((p) => p.workspaceFolder.uri.toString() === folder) : undefined;
+    return launched === undefined ? undefined : this.registry.project(launched);
   }
 
   /** Track a starting debug session as ours if it maps to a scanned project (Stop button). */
@@ -1254,7 +1234,7 @@ export class Orchestrator {
       return;
     }
     const taskRunning = this.taskRunner.isRunning(activeId);
-    const debugRunning = [...this.debugSessions.values()].some((s) => this.debugSessionOwner(s) === activeId);
+    const debugRunning = [...this.debugSessions.values()].some((s) => s.projectId === activeId);
     this.statusBar.setStopVisible(taskRunning || debugRunning);
   }
 

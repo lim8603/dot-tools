@@ -144,6 +144,45 @@ describe('sequenceGroup', () => {
     assert.deepEqual(h.events, ['start:a', 'start:b', 'term:b', 'term:a']);
   });
 
+  // R50-03: a member that answered ready, then ended while a sibling of its layer was still
+  // coming up, let the next layer start on a member that was gone.
+  it('R50-03: a member that ended after it was ready, before its layer was done, aborts the group', async () => {
+    const events: string[] = [];
+    const ready = new Map<string, (result: { started: boolean }) => void>();
+    let aAlive = true;
+    const startMember = async (projectId: string): Promise<MemberHandle> => {
+      events.push(`start:${projectId}`);
+      return {
+        ready: new Promise((resolve) => ready.set(projectId, resolve)),
+        stillReady: projectId === 'a' ? () => aAlive : undefined,
+        terminate: () => events.push(`term:${projectId}`),
+      };
+    };
+    const run = sequenceGroup([['a', 'x'], ['b']], startMember);
+    await settle();
+    ready.get('a')!({ started: true });
+    await settle();
+    aAlive = false; // a ended while x was still coming up
+    ready.get('x')!({ started: true });
+    const outcome = await run;
+    assert.deepEqual(outcome, { started: [], aborted: true, failed: 'a', ended: true });
+    assert.ok(!events.includes('start:b'), `b must not start on a member that is gone: ${events.join(', ')}`);
+    assert.ok(events.includes('term:x'), 'the started sibling is torn down');
+  });
+
+  // ADR-015: a member without a gate is ready at its spawn — it may be one-shot (a migration)
+  // and end before its dependents start. No stillReady, no check.
+  it('R50-03: a member with no stillReady (one-shot) that ended still lets its dependents start', async () => {
+    const h = harness();
+    const run = sequenceGroup([['a', 'x'], ['b']], h.startMember);
+    await settle();
+    h.gates.get('a')!.resolve({ started: true });
+    h.gates.get('x')!.resolve({ started: true });
+    await settle();
+    h.gates.get('b')!.resolve({ started: true });
+    assert.deepEqual(await run, { started: ['a', 'x', 'b'], aborted: false });
+  });
+
   it('aborts before starting anything when the signal is already aborted (MS-018)', async () => {
     const h = harness();
     const outcome = await sequenceGroup([['a']], h.startMember, { aborted: true });
