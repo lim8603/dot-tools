@@ -79,6 +79,7 @@ describe('Profile import asks before installing build commands (R-5, A9)', funct
   let profileUri: vscode.Uri;
   let cargoId: string;
   let orchestrator: Orchestrator;
+  let statusBar: StatusBarController | undefined;
   let store: StateStore;
   let originalOpenDialog: typeof vscode.window.showOpenDialog;
 
@@ -106,10 +107,12 @@ describe('Profile import asks before installing build commands (R-5, A9)', funct
     (vscode.window as { showOpenDialog: typeof vscode.window.showOpenDialog }).showOpenDialog = async () => [profileUri];
 
     store = new StateStore(new MemoryMemento());
-    orchestrator = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+    statusBar = new StatusBarController();
+    orchestrator = new Orchestrator(registry, store, statusBar, new TaskRunner());
   });
 
   after(() => {
+    statusBar?.dispose();
     (vscode.window as { showOpenDialog: typeof vscode.window.showOpenDialog }).showOpenDialog = originalOpenDialog;
     if (dir) {
       rmSync(dir, { recursive: true, force: true });

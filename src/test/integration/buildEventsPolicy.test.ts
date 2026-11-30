@@ -111,10 +111,15 @@ describe('Build events run around Debug and run-group members (R-5)', function (
 
   it('Debug: pre-build → build → post-build → debugger', async () => {
     await store.setActiveProject('fake:solo');
-    const orchestrator = new Orchestrator(registry, store, new StatusBarController(), taskRunner);
-    await orchestrator.debug();
-    await waitFor(() => stepsOf('solo').includes('debug'));
-    assert.deepEqual(stepsOf('solo'), ['pre', 'build', 'post', 'debug']);
+    const statusBar = new StatusBarController();
+    try {
+      const orchestrator = new Orchestrator(registry, store, statusBar, taskRunner);
+      await orchestrator.debug();
+      await waitFor(() => stepsOf('solo').includes('debug'));
+      assert.deepEqual(stepsOf('solo'), ['pre', 'build', 'post', 'debug']);
+    } finally {
+      statusBar.dispose();
+    }
   });
 
   it('run group: a Run member gets pre-build first and post-build after it exits; a Debug member as Debug', async () => {

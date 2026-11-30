@@ -157,7 +157,18 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     await store.setInvocation('fake:post', 'dev', { postBuild });
   });
 
-  const orchestrator = (): Orchestrator => new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+  const statusBars: StatusBarController[] = [];
+  const orchestrator = (runner = new TaskRunner()): Orchestrator => {
+    const statusBar = new StatusBarController();
+    statusBars.push(statusBar);
+    return new Orchestrator(registry, store, statusBar, runner);
+  };
+
+  afterEach(() => {
+    for (const statusBar of statusBars.splice(0)) {
+      statusBar.dispose();
+    }
+  });
 
   for (const name of ['prepareInvocation', 'validateAction', 'prepareRun'] as const) {
     it(`Run: Stop while ${name} waits â€” nothing starts after it`, async () => {
@@ -269,7 +280,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   it('R38-03: a group member is turned away while a Run prepares the project; Stop then stops the Run', async () => {
     arm('prepareRun');
     const runner = new TaskRunner(); // shared, as in the extension
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const run = o.run();
     await until(() => gate.waiting);
     const member = memberStarter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
@@ -284,7 +295,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   it('R38-03: a Run is turned away while a group member prepares the project; Stop reaches the member', async () => {
     arm('prepareInvocation');
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const member = memberStarter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
     await until(() => gate.waiting);
     await o.run(); // returns at once: the member holds the project
@@ -312,7 +323,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   it('R40-02: group member stopped before its preparation â€” prepareInvocation never starts', async () => {
     arm(undefined);
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const stopped = new Set<string>();
     const member = (new GroupOrchestrator(registry, store, runner) as unknown as {
       startMember(id: string, g: RunGroup, t: unknown[], s: AbortSignal, r: (m: string) => void, stopped: Set<string>): Promise<unknown>;
@@ -385,7 +396,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     buildMs = 1500;
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const build = o.build();
     await until(() => calls.includes('build'));
     await assert.rejects(starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {}), /busy/);
@@ -407,7 +418,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     debugMs = 2500;
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     await o.debug();
     await until(() => debugged());
     calls.length = 0;
@@ -422,7 +433,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     debugMs = 2500;
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const group: RunGroup = { id: 'group:g', name: 'g', members: [{ projectId: project.id, dependsOn: [], debug: true }] };
     await starter(new GroupOrchestrator(registry, store, runner))(project.id, group, [], new AbortController().signal, () => {});
     await until(() => debugged());
@@ -439,7 +450,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     rmSync(events, { force: true });
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     await starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {});
     await until(() => said().includes('post1')); // the run exited; its post-build runs
     // The member still holds the project â€” what closes the gaps a task lock leaves: between
@@ -464,7 +475,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     rmSync(events, { force: true });
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     await store.setActiveProject('fake:post');
     try {
       const run = o.run();
@@ -548,7 +559,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     const provider = dropTag();
     try {
       const runner = new TaskRunner();
-      await new Orchestrator(registry, store, new StatusBarController(), runner).debug();
+      await orchestrator(runner).debug();
       await until(() => debugged());
       assert.equal(runner.invocations.current(project.id), undefined, 'not held â€” nothing tells its session apart');
       await until(() => vscode.debug.activeDebugSession === undefined); // let it finish
@@ -606,7 +617,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     arm(undefined);
     debugMs = 20000;
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     // As extension.ts wires it.
     const subs = [
       vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
@@ -664,7 +675,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
       const runner = new TaskRunner();
       const groups = new GroupOrchestrator(registry, store, runner);
       const first = single
-        ? new Orchestrator(registry, store, new StatusBarController(), runner).run()
+        ? orchestrator(runner).run()
         : starter(groups)(project.id, groupOf(project), [], new AbortController().signal, () => {});
       await until(() => runner.invocations.current(project.id)?.running === true);
       let second: Promise<unknown> | undefined;
@@ -794,7 +805,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
     rmSync(events, { force: true });
     runMs = 100;
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const old = (await starter(new GroupOrchestrator(registry, store, runner))(post.id, groupOf(post), [], new AbortController().signal, () => {})) as unknown as {
       terminate(): void;
     };
@@ -853,7 +864,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   it('R52-01: a restarted session is still the project\'s for Stop', async () => {
     arm(undefined);
     const runner = new TaskRunner();
-    const o = new Orchestrator(registry, store, new StatusBarController(), runner);
+    const o = orchestrator(runner);
     const subs = [
       vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
       vscode.debug.onDidTerminateDebugSession((s) => o.noteDebugSessionEnded(s)),
@@ -887,7 +898,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 Â· R36-04 Â
   // Once the launch found its session, the session id is the proof, not the tag.
   it('R54-01: a session started outside with a finished launch\'s tag copied is not the project\'s', async () => {
     arm(undefined);
-    const o = new Orchestrator(registry, store, new StatusBarController(), new TaskRunner());
+    const o = orchestrator();
     const subs = [
       vscode.debug.onDidStartDebugSession((s) => o.noteDebugSessionStarted(s)),
       vscode.debug.onDidTerminateDebugSession((s) => o.noteDebugSessionEnded(s)),
