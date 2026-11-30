@@ -398,3 +398,9 @@
 - **수정 전 코드(`1f76026`의 시퀀서)로 대조: 실패(`aborted: false` — 성공 보고).** 실제 GroupOrchestrator · TCP 경로 재현은 리뷰 #049가 수행했고, 이 수정은 순수 시퀀서 안에서 끝나 단위로 대조했다.
 - 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 104 + 1 pending(POSIX 전용) · 멀티루트 4.
 - 미확인: 실제 GroupOrchestrator에서 prepareInvocation 대기 중 의존 서비스 종료(리뷰 #049 경로) 재실행, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 확장 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #050, 2026-11-30)
+
+- 코드 `af045d9`, 문서 `01203ae`. 실제 GroupOrchestrator·로컬 TCP 및 태스크 이벤트로 A가 B 준비 중 끝나는 #049 경로를 재실행했다. 기준은 성공·B 유지였고 새 코드는 B 해체·그룹 실패로 R56-01 원 재현이 해소됐다. 두 확인이 비동기 준비 사이의 실행과 부수효과를 방지하지는 않는다.
+- 실제 VS Code 1.148.0·debugpy 2026.6.0에서 같은 ID·새 PID로 Restart하고 기존 A claim이 해제된 뒤 B 준비를 완료했다. 새 해체 경로가 B와 별도로 Restart한 A까지 종료했다(R58-01). 기준에서는 Restart한 A가 계속 실행됐다.
+- 타입 검사·린트·diff 검사, 단위 493, 통합 단일 104(Windows POSIX 전용 1건 건너뜀)·멀티루트 4 통과. 상세 `session_2026-11-30_050.md`.
