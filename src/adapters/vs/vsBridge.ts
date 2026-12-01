@@ -646,15 +646,23 @@ export function targetPathArgs(
   platform: string,
   properties: readonly string[] = [],
   responseFiles: readonly string[] = [],
+  resultFile?: string,
 ): string[] {
   return [
     vcxprojPath,
     '-getProperty:TargetPath',
+    ...(resultFile === undefined ? [] : [`-getResultOutputFile:${resultFile}`]),
     `-p:Configuration=${configuration}`,
     `-p:Platform=${platform}`,
     ...responseFiles.map((file) => `@${file}`),
     ...properties.map((p) => `-p:${p}`),
   ];
+}
+
+/** A fresh file name for one `-getResultOutputFile` answer, in the response-file folder. */
+function resultFileIn(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  return join(dir, `result-${process.pid}-${randomBytes(6).toString('hex')}.txt`);
 }
 
 /** The evaluated property value from a `-getProperty` invocation (single property →
@@ -774,6 +782,14 @@ export class VsBridge {
    * (library projects). Requires MSBuild 17.8+ — older MSBuild fails the eval and surfaces a
    * guidance error (the build itself still works there). `responseProperties` are written to
    * their response file here, right before MSBuild starts (R32-07).
+   *
+   * The answer comes back in a file (`-getResultOutputFile`, UTF-8), not on the console: the
+   * console carries it in the OEM code page on VS 2022's MSBuild 17, and a character outside
+   * it — Hangul on an English Windows — arrives as `?`, a path to nothing (measured on a CI
+   * runner; MSBuild 18 and a Korean Windows wrote UTF-8, which hid it). The console stays the
+   * answer where the file cannot be had: an MSBuild that does not know the switch (MSB1001,
+   * before 17.10 — asked again without it), and a temp folder MSBuild would split the file's
+   * path in (R36-02 — `responseDirProblem`).
    */
   async evalTargetPath(
     vcxprojPath: string,
@@ -786,8 +802,24 @@ export class VsBridge {
     const status = await this.checkToolchain();
     const msbuild = this.msbuildFor(status);
     const files = responseProperties.length > 0 ? [responseFile(responseProperties)] : [];
-    const args = msbuildArgv(targetPathArgs(vcxprojPath, configuration, platform, properties, files));
-    return this.storeTargetPath(key, vcxprojPath, await this.exec(msbuild, args, {}));
+    const dir = join(tmpdir(), 'devswitcher-vs');
+    const resultFile = responseDirProblem(dir) === undefined ? resultFileIn(dir) : undefined;
+    const ask = (output?: string): Promise<ExecResult> =>
+      this.exec(msbuild, msbuildArgv(targetPathArgs(vcxprojPath, configuration, platform, properties, files, output)), {});
+    try {
+      let result = await ask(resultFile);
+      let answer = resultFile;
+      if (resultFile !== undefined && result.exitCode !== 0 && /MSB1001/.test(`${result.stdout}\n${result.stderr}`)) {
+        result = await ask(); // an MSBuild before 17.10: the console, as before
+        answer = undefined;
+      }
+      const written = answer === undefined || result.exitCode !== 0 ? undefined : readIfExists(answer);
+      return this.storeTargetPath(key, vcxprojPath, written === undefined ? result : { ...result, stdout: written });
+    } finally {
+      if (resultFile !== undefined) {
+        rmSync(resultFile, { force: true });
+      }
+    }
   }
 
   /** Sync cache peek of an evaluated TargetPath (createRunTask; prepareRun evaluated it just

@@ -607,6 +607,50 @@ describe('VsBridge (exec-injected)', () => {
     await assert.rejects(() => bridge.evalTargetPath('a.vcxproj', 'Debug', 'x64'), /17\.8\+/);
   });
 
+  // On VS 2022's MSBuild 17 the console carries the answer in the OEM code page: a Hangul
+  // path came back as `??` on an English Windows (CI runner). The answer is read from the
+  // UTF-8 result file instead, and the file is removed after.
+  it('reads TargetPath from the result file, not the console, and removes the file', async () => {
+    let written: string | undefined;
+    const exec: VsExec = async (command, args) => {
+      if (command.endsWith('vswhere.exe')) {
+        return { stdout: 'C:\\VS\\MSBuild.exe\r\n', stderr: '', exitCode: 0 };
+      }
+      if (args.some((a) => a.startsWith('-getProperty'))) {
+        const switchArg = args.find((a) => a.startsWith('-getResultOutputFile:'));
+        assert.ok(switchArg, `asked for a result file: ${args.join(' ')}`);
+        written = switchArg!.slice('-getResultOutputFile:'.length);
+        writeFileSync(written, 'C:\\보완\\x64\\Debug\\app.exe\r\n', 'utf8');
+        return { stdout: 'C:\\??\\x64\\Debug\\app.exe\r\n', stderr: '', exitCode: 0 };
+      }
+      return { stdout: '17.14.10\r\n', stderr: '', exitCode: 0 };
+    };
+    const bridge = new VsBridge(exec, 'C:\\Installer\\vswhere.exe');
+    assert.equal(await bridge.evalTargetPath('C:\\보완\\app.vcxproj', 'Debug', 'x64'), 'C:\\보완\\x64\\Debug\\app.exe');
+    assert.ok(written !== undefined && readdirSync(join(written, '..')).every((name) => name !== basename(written!)), 'the result file is gone');
+  });
+
+  it('asks again without the result file when MSBuild does not know the switch (before 17.10)', async () => {
+    const calls: string[][] = [];
+    const exec: VsExec = async (command, args) => {
+      if (command.endsWith('vswhere.exe')) {
+        return { stdout: 'C:\\VS\\MSBuild.exe\r\n', stderr: '', exitCode: 0 };
+      }
+      if (args.some((a) => a.startsWith('-getProperty'))) {
+        calls.push(args);
+        if (args.some((a) => a.startsWith('-getResultOutputFile:'))) {
+          return { stdout: 'MSBUILD : error MSB1001: Unknown switch.\r\n', stderr: '', exitCode: 1 };
+        }
+        return { stdout: 'C:\\out\\app.exe\r\n', stderr: '', exitCode: 0 };
+      }
+      return { stdout: '17.8.3\r\n', stderr: '', exitCode: 0 };
+    };
+    const bridge = new VsBridge(exec, 'C:\\Installer\\vswhere.exe');
+    assert.equal(await bridge.evalTargetPath('a.vcxproj', 'Debug', 'x64'), 'C:\\out\\app.exe');
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[1].some((a) => a.startsWith('-getResultOutputFile:')), 'the second ask is the console one');
+  });
+
   it('invalidateCache drops the probe and eval caches', async () => {
     let probes = 0;
     const counting: VsExec = async (command, args) => {
