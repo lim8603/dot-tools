@@ -3,10 +3,45 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.5.1] - 2026-12-02
 
 ### Fixed
 
+- **Stop and Stop Group pressed right after a task was requested were lost.** VS Code cannot
+  end a task whose process has not started yet, so a Stop in that moment did nothing and the
+  program or build ran on (a run group even said "stopped", then "started"). The stop is now
+  kept and made as soon as the process starts.
+- **Stop Group on a group that was still starting stopped only what already ran.** Members
+  still preparing came up after the stop, and while a member was preparing the group could
+  answer "not running". Stop Group and Stop All now stop the start itself — nothing more
+  starts — and the group reports "stopped" once. A group whose start failed with an error no
+  longer stays listed as running.
+- **A run group's teardown could stop something it no longer held.** Long after a member's
+  program ended, tearing the group down stopped a later Run of the same project (VS Code
+  reuses the task's id) or a debug session restarted under the same id (debugpy, cppvsdbg).
+  A member that is over now stops nothing.
+- **Stop could end a debug session DevSwitcher did not start.** Debug sessions were matched
+  by name (`Debug <project>`), so a session of the same name started elsewhere could be
+  stopped or kept the project busy. Each launch now carries its own tag and only the tagged
+  session (and its child sessions) counts; a restarted session is still recognised. A
+  debugger that drops the tag is reported as "cannot be tracked" — the project is not held
+  and Stop or a run group cannot stop that session — instead of guessing.
+- **A run group could start a member after what it depends on had ended.** Right before a
+  layer starts and again once it is ready, the members it depends on (`dependsOn`) that must
+  stay up — services behind a readiness gate, and programs skipped as already running — are
+  checked; if one has ended, the group fails ("… was ready, then ended while the group was
+  still starting") and tears down. A readiness check that passes after its program ended no
+  longer counts, and a check stops as soon as the program ends.
+- **A run group skipping a member another group started did not wait for it.** It now waits
+  for that group's readiness and then applies its own readiness gate for the member.
+- **Stop Group left a member's post-build running**, and a member the group stopped could
+  still run its post-build. Stop Group now ends the post-build, and a stopped member gets
+  none. A failed or cancelled group names a debug member it could not stop instead of saying
+  every member was stopped.
+- **Visual Studio: Run and Debug could not find the executable under a non-ASCII path on an
+  English Windows.** VS 2022's MSBuild writes the evaluated path to the console in the OEM
+  code page, so a Hangul folder came back as `??`. The path is now read from a UTF-8 result
+  file (`-getResultOutputFile`); an MSBuild older than 17.10 is asked again on the console.
 - **A project being debugged could be built or cleaned under the debugger.** A debug
   session — from Debug or from a run group's Debug member — now holds its project until it
   ends, as a running task already did: another Build, Run, Debug or Clean of that project is
@@ -18,6 +53,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A run-group member's post-build could overlap a new action on the same project.** The
   member now keeps its project through the run and the post-build after it; a Stop on the
   project cancels that post-build.
+
+### Known issues
+
+- A debugger whose configuration provider drops DevSwitcher's launch tag cannot be tracked:
+  while it runs the project is not held, and Stop or a run group cannot stop it. DevSwitcher
+  says so when it starts. The tag was measured to survive js-debug, CodeLLDB, debugpy, Delve
+  and cppvsdbg; coreclr is not measured yet.
+- If a service a run-group member depends on ends while that member is preparing, the member
+  starts and is then torn down with the group (files or ports it created may remain).
 
 ## [1.5.0] - 2026-11-29
 
