@@ -24,9 +24,9 @@
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
-| 마지막 갱신일 | 2026-12-01 |
+| 마지막 갱신일 | 2026-12-02 |
 | 마지막 갱신자 | AI |
-| 참조 세션 로그 | session_2026-12-01_052.md(작업) · session_2026-12-01_055.md(최신 리뷰) |
+| 참조 세션 로그 | session_2026-12-01_052.md(작업 · 마감) · session_2026-12-01_057.md(최신 리뷰) |
 | 최신 배포 | **v1.5.1 Marketplace·GitHub Release 완료**(2026-12-02): main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
@@ -144,7 +144,7 @@
 
 ## AI 핸드오프 메모
 
-- TASK-079 Done(v1.5.1). 브랜치 `fix/group-hand-off`는 main과 같음(정리 여부 Human). 시험은 `scripts/run-hidden.ps1`로 숨은 데스크톱에서, CI는 push마다(ADR-028).
+- TASK-079 Done(v1.5.1). 브랜치 `fix/group-hand-off`는 main에 FF 병합 뒤 로컬 · 원격 삭제(#052 마감). 시험은 `scripts/run-hidden.ps1`로 숨은 데스크톱에서(VS Code 창이 작업 화면에 뜨지 않게), CI는 push마다(ADR-028).
 - **리뷰 요청 · 회신은 Orca 메일로 자동화(#032, `tooling_environment_guide.md` §6).** 개발 세션이 요청서를 쓰면 그 턴에 같은 프로젝트의 리뷰 세션(기본 Codex)에 `orchestration send --type question`으로 보내고 턴을 끝낸다. 리뷰 세션은 새 로그 + `orchestration reply`로 회신. 첫 왕복: #032 → #033(`msg_81c941473700` → 회신 `msg_aabd39b5ec96`). 명령은 `CLAUDE.md` · `AGENTS.md`.
 - 패키징은 `npm run package:vsix`(@vscode/vsce). `npx vsce`는 옛 패키지 vsce@2.15.0을 받아오니 쓰지 않는다.
 - 이전 완료 메모는 state_archive.md의 #040 이관분 참조.
