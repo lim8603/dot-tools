@@ -51,6 +51,7 @@
 | ADR-024 | 칩 조회 문맥(selection·config)과 CMake 구성 일관성 | Accepted | 2026-11-18 | 없음(유지보수) | 없음 | `adrs/ADR-024_칩_조회_문맥과_CMake_구성_일관성.md` | 세션 #023 신규(R-2). ChipQueryOptions 확장 · CMake Target 목록=빌드 트리 · 플랫폼별 build/<platform> · 지운 -D는 -U · configure에 env·preset -D · stderr 노출 |
 | ADR-025 | 멀티루트 프로젝트 id에 폴더 이름 접두사 + 저장 상태 자동 이전 | Accepted | 2026-11-18 | 없음(유지보수) | 없음 | `adrs/ADR-025_멀티루트_프로젝트_ID_폴더_접두사.md` | 세션 #023 신규(R-3). asRelativePath 기본 규칙(멀티루트만 접두)·단일 폴더 id 불변·이전은 reconcile 전·멀티루트 통합 테스트 호스트 추가 |
 | ADR-027 | 프로젝트당 동작은 하나, Stop은 그 동작의 것 (취소는 시작 직전마다 확인) | Accepted | 2026-11-29 | INT-003 | MS-024 | `adrs/ADR-027_프로젝트당_동작_하나와_동작별_Stop.md` | 세션 #034(Master 「R38-03까지」). 리뷰 #035~#037의 R34-03 · R36-04 · R36-05 · R38-02 · R38-03을 한 정책으로. `InvocationGate`를 TaskRunner가 소유 |
+| ADR-028 | 모든 push에 GitHub Actions CI (Windows 러너, check → integration) | Accepted | 2026-12-01 | INT-003 | 없음 | `adrs/ADR-028_GitHub_Actions_CI.md` | 세션 #052(Master 「1번으로 가자」). 테스트 CI 부재 확인 후 신설. 게시는 계속 손으로 |
 | ADR-026 | VS 솔루션 멤버 프로젝트는 솔루션을 거쳐 빌드 (실행 경로만 솔루션 문맥 재현 평가) | Accepted | 2026-11-27 | INT-003 | MS-024 | `adrs/ADR-026_VS_솔루션_멤버는_솔루션을_거쳐_빌드.md` | 세션 #025 신규(실사용 제보 · Human 「근본 해결법으로」). ADR-021의 멤버 `/p:SolutionDir` 단독 빌드를 대체. 타깃 이름 규칙 · .slnx 대응은 TASK-074 실측으로 채움 |
 
 > ADR-001~009 = 상세설계서 §2 DD-01~09 승격(제목에 DD 번호 병기). ADR-010 = 세션 #001 신규. ADR-011·012 = 세션 #002 신규(호출 구성 오버레이·설정 페이지). ADR-013 = 세션 #007 신규(C-3 폐기·파일 무편집 불변식).
