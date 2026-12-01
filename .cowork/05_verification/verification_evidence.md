@@ -434,3 +434,16 @@
 - **R62-01 · B(중간).** 태스크 핸들 추적 직후 spawn 이벤트 전에 Stop Group을 호출했다. VS Code가 `Task to terminate not found`를 기록했고, 제품의 종료 안내 뒤에도 멤버가 시작해 실행을 이어갔다. spawn 뒤 Stop Group 재호출로 PID·포트·점유를 정리했다. 수정본 2회와 `77ad2fd` 대조군 1회에서 같았다. 같은 시점의 시작 알림 취소는 두 버전에서 spawn 뒤 프로세스와 점유를 정리했다.
 - **R62-02 · B(낮음).** R44-02의 그룹 Run 종료 테스트가 `startMember`의 거절을 늦게 처리해 `GROUP_MEMBER_BUSY` 경고를 냈다. 제품 `runGroup` 대조에서는 `sequenceGroup`이 즉시 거절을 처리해 busy 알림과 그룹 실패를 보고했고, 미처리 거절은 없었다.
 - 타입 검사·린트·범위 `git diff --check` 통과. 단위 493건, VS Code 통합 단일 루트 106건(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4건 통과. GUI 클릭과 렌더링, 원격 호스트, VSIX는 미검증. 계측과 재현 기록은 `session_2026-12-01_054.md` 참조.
+
+### EV-030 갱신 — 재리뷰 #054 지적 R62-01~02 처리 (세션 #052, 2026-12-01)
+
+- 처리: `TaskRunner`가 뜨기 전에 받은 정지를 기억해 뜰 때 다시 함(끝난 뒤엔 무동작, R60-01 유지) · 프로젝트 Stop도 이 정지를 거침 · 시작 중 그룹의 Stop Group / Stop All은 시작을 취소하고 「stopped」를 한 번 알림 · R44-02 시험이 거절을 바로 받음(R62-02). ADR-027 「재리뷰 #054 후속」. 코드 커밋 `6f2bf6c`.
+- 회귀: 통합 4건(`stopDuringPrepare.test.ts`, 실제 VS Code 태스크). 시험이 `vscode.tasks.executeTask`를 감싸 실행이 넘어온 직후 · spawn 전에(시점 확인 단언 포함) 정지를 부른다.
+  1. 그룹 멤버 spawn 전 Stop Group → 멤버 종료 · 알림에 「started」 없음 · 「stopped run group」 있음.
+  2. 2층 그룹에서 둘째 멤버가 경로 조회 중일 때 Stop Group → 둘째 멤버 시작 안 함.
+  3. 단독 Run 프로그램 spawn 전 프로젝트 Stop → 곧 끝남. 4. 단독 Run 빌드 spawn 전 프로젝트 Stop → 곧 끝남 · Run 시작 안 함.
+- **수정 전 코드(`39756d7`의 `src/core`)로 대조: 4건 모두 실패** — 1 멤버가 20 s 계속 실행(「Task to terminate not found」), 2 둘째 멤버 `run`, 3 21,170 ms, 4 20,737 ms. 리뷰가 보지 않은 3 · 4(단독 Run)도 같은 결함이었음.
+- R40-02 「성공하는 빌드 중 Stop」 시험: 프로젝트 Stop이 이제 시험용 태스크도 TaskRunner로 끝내므로, 정지가 빌드에 닿지 않는 경우(`stopTask` 무동작)를 시험 안에서 만들어 원래 범위(빌드가 성공해도 다음 단계 없음)를 유지.
+- R62-02: R44-02 3건 통과, 통합 전체에서 「rejected promise not handled」 경고 사라짐.
+- 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 110 + 1 pending(POSIX 전용) · 멀티루트 4. 통합 전체 2회 같은 결과.
+- 미확인: 프로젝트 Stop이 그룹 멤버에 닿을 때의 그룹 쪽 알림(그룹 래퍼를 거치지 않음 — 이전과 같음), 시작 알림 GUI 클릭 · 렌더링, cppvsdbg Restart 뒤 그룹 해체, coreclr 표식 보존, 원격 호스트, VSIX.
