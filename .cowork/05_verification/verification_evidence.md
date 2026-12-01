@@ -418,3 +418,12 @@
 - 검토 범위 `3fee8e7..586214d`, 코드 `6021893`. 실제 VS Code 1.148.0·debugpy 2026.6.0에서 그룹 A의 TCP 게이트 통과 후 B 준비를 멈추고 A를 Restart했다. 같은 세션 ID·새 PID와 원래 A 점유 해제를 확인했다. B 준비 재개 뒤 그룹은 의존 실패를 보고하고 B를 종료했다. A의 새 PID와 포트는 살아 있었고, 활성 프로젝트 Stop으로 닫혔다(R58-01 해소, R52-01 유지). `3fee8e7`의 디버그 런처로 같은 경로를 대조하자 해체가 Restart한 A까지 종료했다. Restart 없이 A를 끝내도 B 해체와 실패 보고를 확인했다(R56-01).
 - **R60-01 · B(중간)**. 그룹 Run A 종료와 점유 해제 뒤, B 준비 중 단독 Run A를 시작했다. 실제 VS Code가 별도 실행 객체에 같은 태스크 ID를 부여했다. 그룹 해체가 B와 새 A를 종료했다. `3fee8e7`의 경로에서도 재현됐고, 외부 하네스에서 완료된 핸들의 `terminate()`만 막은 대조에서는 B가 종료되고 새 A가 남았다. 건너뛴 A는 같은 태스크 ID로 재실행해도 그룹 해체 후 살아 있었다.
 - `npm run check-types`·`npm run lint`·`git diff --check 3fee8e7..586214d` 통과. 단위 493, 실제 VS Code 통합 단일 105(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4 통과. cppvsdbg의 Restart 뒤 그룹 해체, coreclr 표식 보존, GUI 직접 조작·렌더링, 원격 호스트, VSIX는 미검증. 상세 `session_2026-11-30_051.md`.
+
+### EV-030 갱신 — 재리뷰 #051 지적 R60-01 처리 (세션 #052, 2026-12-01)
+
+- 처리: `TaskRunner.start` 핸들의 terminate는 태스크가 끝나기 전(spawn 대기 · 실행 중)에만 정지(R60-01). R58-01과 같은 원칙. ADR-027 「재리뷰 #051 후속」.
+- 회귀: 통합 1건(`stopDuringPrepare.test.ts`, 실제 VS Code 태스크) — 그룹 Run 멤버가 끝나 점유를 놓은 뒤 같은 프로젝트의 단독 Run(같은 태스크 정의)을 시작하고 옛 멤버 핸들을 terminate → 단독 Run이 제 시간(3 s)을 다 돌고 돌아옴.
+- **수정 전 코드(`77ad2fd`의 TaskRunner)로 대조: 실패** — 단독 Run이 8 s 안에 돌아오지 않음(단언 「the Run came back on its own」). 단언 없이 기다리면 60 s 시간 초과까지 돌아오지 않았다 — 옛 핸들의 정지가 새 Run을 끊고 그 Run을 매달아 둠.
+- 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 106 + 1 pending(POSIX 전용) · 멀티루트 4. 통합은 2회 같은 결과.
+- 관찰(기존): 통합 단일 실행 중 「rejected promise not handled within 1 second: … svc is busy with another action」 경고 1줄. 수정 전 코드(`77ad2fd`)로 돌려도 같은 경고 — 이번 변경과 무관한 시험 쪽 미처리 거절(GROUP_MEMBER_BUSY 경로). 시험은 통과.
+- 미확인: 리뷰 #051의 실제 TCP 게이트 · B 준비 대기 경로 그대로의 재현(이 시험은 그룹 해체 대신 옛 핸들 terminate를 직접 부름), cppvsdbg Restart 뒤 그룹 해체, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 호스트, VSIX.
