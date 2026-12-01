@@ -48,9 +48,7 @@ export class TaskRunner {
     }
     this.running.add(lockKey);
     try {
-      const execution = await vscode.tasks.executeTask(task);
-      const stop = keptStop(execution);
-      this.stops.set(lockKey, stop.request);
+      const { execution, stop } = await this.execute(task, lockKey);
       return await new Promise<TaskResult>((resolve) => {
         const subs: vscode.Disposable[] = [];
         const finish = (result: TaskResult): void => {
@@ -93,6 +91,26 @@ export class TaskRunner {
   }
 
   /**
+   * Ask VS Code for `task` with its stop in place from the request on (R64-02). Until VS Code
+   * answers there is no execution to end: a stop that comes meanwhile is noted and made as
+   * soon as the execution is in hand — and kept until the spawn (R62-01). The caller drops
+   * the lock key's stop when the run is over, or when the request fails.
+   */
+  private async execute(task: vscode.Task, lockKey: string): Promise<{ execution: vscode.TaskExecution; stop: KeptStop }> {
+    let asked = false;
+    this.stops.set(lockKey, () => {
+      asked = true;
+    });
+    const execution = await vscode.tasks.executeTask(task);
+    const stop = keptStop(execution);
+    this.stops.set(lockKey, stop.request);
+    if (asked) {
+      stop.request();
+    }
+    return { execution, stop };
+  }
+
+  /**
    * Start a long-lived task for a run group (C-6 / ADR-015). Unlike `run`, this does
    * not await exit: the returned handle's `ready` resolves when the process spawns (the
    * group's readiness signal), so a group can start the next member. The per-project
@@ -106,16 +124,17 @@ export class TaskRunner {
     this.running.add(lockKey);
 
     let execution: vscode.TaskExecution;
+    let stop: KeptStop;
     try {
-      execution = await vscode.tasks.executeTask(task);
+      ({ execution, stop } = await this.execute(task, lockKey));
     } catch (error) {
-      this.running.delete(lockKey); // never entered the running state — release the lock
+      // never entered the running state — release the lock and its stop
+      this.running.delete(lockKey);
+      this.stops.delete(lockKey);
       throw error;
     }
 
     const subs: vscode.Disposable[] = [];
-    const stop = keptStop(execution);
-    this.stops.set(lockKey, stop.request);
     let spawned = false;
     let ended = false;
     let settleReady!: (result: StartResult) => void;
@@ -179,6 +198,9 @@ export class TaskRunner {
   }
 }
 
+/** A task's stop, as `keptStop` makes it. */
+type KeptStop = { request(): void; spawned(): boolean; over(): void };
+
 /**
  * A task's stop that holds until its process spawns and does nothing once the task is over.
  * VS Code ends a task by its id. A task asked for but not spawned yet is not found then
@@ -186,7 +208,7 @@ export class TaskRunner {
  * program ran on (R62-01) — it is made again at the spawn. After the end, the id may be a later
  * run's of the same task definition, one this run no longer holds (R60-01).
  */
-function keptStop(execution: vscode.TaskExecution): { request(): void; spawned(): boolean; over(): void } {
+function keptStop(execution: vscode.TaskExecution): KeptStop {
   let asked = false;
   let over = false;
   return {

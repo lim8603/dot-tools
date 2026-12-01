@@ -221,6 +221,13 @@ export class GroupOrchestrator {
       );
     } finally {
       this.starting.delete(groupId);
+      // A start that is over with nothing of it left running is off the list — on every way
+      // out, a throw included (R66-01): prune leaves a starting group listed (R64-01), so an
+      // emptied group would otherwise stay "running" and turn its next start away.
+      if (tracked.length === 0 && this.running.get(groupId) === tracked) {
+        this.running.delete(groupId);
+        this.onChange();
+      }
     }
 
     // A member whose debug session cannot be told apart started, but is neither over nor
@@ -230,9 +237,12 @@ export class GroupOrchestrator {
 
     if (outcome.aborted) {
       // sequenceGroup already terminated the members it started; drop the group entry
-      // (the terminated tasks' done handlers also prune, but be explicit for state).
-      this.running.delete(groupId);
-      this.onChange();
+      // (the terminated tasks' done handlers also prune, but be explicit for state). An empty
+      // group the start's end already dropped is not reported twice (R68-02).
+      if (this.running.get(groupId) === tracked) {
+        this.running.delete(groupId);
+        this.onChange();
+      }
       const stopped =
         untrackedNames.length === 0
           ? 'started members were stopped'
@@ -277,9 +287,8 @@ export class GroupOrchestrator {
     };
 
     if (tracked.length === 0) {
-      // Every member exited as soon as it started (all one-shot) — nothing left running.
-      this.running.delete(groupId);
-      this.onChange();
+      // Every member exited as soon as it started (all one-shot) — nothing left running; the
+      // start's end already took the group off the list (R66-01), and said so once (R68-02).
       say(`DevSwitcher: run group "${group.name}" ran ${outcome.started.length} member(s)`);
       return;
     }
@@ -643,7 +652,11 @@ export class GroupOrchestrator {
     if (index >= 0) {
       tracked.splice(index, 1);
     }
-    if (tracked.length === 0 && this.running.get(groupId) === tracked) {
+    // A group still starting stays listed though its members so far are over (R64-01): its
+    // next member is on the way, and Stop Group / Stop All must still reach the start — and a
+    // second start of the same group must still be turned away. runGroup drops it when the
+    // start is over.
+    if (tracked.length === 0 && this.running.get(groupId) === tracked && !this.starting.has(groupId)) {
       this.running.delete(groupId);
     }
     this.onChange();

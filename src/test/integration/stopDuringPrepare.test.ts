@@ -1004,8 +1004,9 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   // ─── #052: R62-01 — a stop that comes before the process spawns ───
 
   /** Run `act` right after the first `what` task is asked for — VS Code handed out its
-   *  execution, its process has not spawned yet — and note whether it had spawned by then. */
-  const onAsked = (what: string, act: () => void): { spawnedThen?: boolean; dispose(): void } => {
+   *  execution, its process has not spawned yet (`handed`), or the request is out and VS Code
+   *  has not answered yet (`requested`, R64-02) — and note whether it had spawned by then. */
+  const onAsked = (what: string, act: () => void, when: 'handed' | 'requested' = 'handed'): { spawnedThen?: boolean; dispose(): void } => {
     type Execute = (task: vscode.Task) => Thenable<vscode.TaskExecution>;
     const tasks = vscode.tasks as unknown as { executeTask: Execute };
     const original = tasks.executeTask;
@@ -1022,9 +1023,16 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
         sub.dispose();
       },
     };
+    let requested = false;
     tasks.executeTask = async (task) => {
-      const execution = await original.call(vscode.tasks, task);
-      if ((task.definition as { what?: string }).what === what && mine === undefined) {
+      const answer = original.call(vscode.tasks, task);
+      if (when === 'requested' && (task.definition as { what?: string }).what === what && !requested) {
+        requested = true;
+        seen.spawnedThen = false; // no execution yet, let alone a process
+        act();
+      }
+      const execution = await answer;
+      if (when === 'handed' && (task.definition as { what?: string }).what === what && mine === undefined) {
         mine = execution;
         setImmediate(() => {
           seen.spawnedThen = spawned;
@@ -1116,17 +1124,106 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     }
   });
 
+  // R64-01: a starting group's first member ended while the next one prepared. With every member
+  // it tracked over, the group left the running list mid-start — Stop All passed it by, and
+  // Stop Group said "not running" even once the next member ran.
+  it('R64-01: a starting group whose first member is over stays listed — Stop All still stops its start', async () => {
+    arm('prepareRun');
+    runMs = 300; // the first member's program ends at once
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const group: RunGroup = {
+      id: 'group:r64-01',
+      name: 'r64-01',
+      members: [
+        { projectId: project.id, dependsOn: [] },
+        { projectId: post.id, dependsOn: [project.id] },
+      ],
+    };
+    await store.saveGroup(group);
+    const messages = captureMessages();
+    try {
+      const run = groups.runGroup(group.id);
+      await until(() => gate.waiting);
+      const first = gate;
+      first.open(); // the first member's path lookup
+      await until(() => gate !== first && gate.waiting); // the second member's
+      await until(() => calls.includes('run') && runner.invocations.current(project.id) === undefined); // the first is over
+      assert.ok(groups.runningGroupIds().includes(group.id), 'still listed while it starts');
+      await groups.stopAll();
+      gate.open();
+      await run;
+      assert.equal(calls.filter((c) => c === 'run').length, 1, `the second member never started: ${calls.join(', ')}`);
+      assert.ok(!groups.runningGroupIds().includes(group.id), 'off the list once the start is over');
+      assert.ok(!messages.list.some((m) => /started \d+ member/.test(m)), `messages: ${messages.list.join(' | ')}`);
+      assert.equal(messages.list.filter((m) => /stopped run group "r64-01"/.test(m)).length, 1, `messages: ${messages.list.join(' | ')}`);
+    } finally {
+      messages.dispose();
+      gate.open(); // a failed assertion above must not leave the second member waiting
+      await until(() => runner.invocations.current(post.id) === undefined);
+    }
+  });
+
+  // R66-01: a start that threw (a readiness URL that is no URL) after its first member was over
+  // and with an untracked debug member left nothing to track — yet stayed listed as running,
+  // so Stop Group said "not running" and the group's next start was turned away.
+  it('R66-01: a start that throws with nothing left running leaves the list — the group can start again', async () => {
+    arm('createDebugConfig');
+    runMs = 300; // the first member's program ends at once
+    const provider = dropTag(); // the debug member cannot be tracked
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const group: RunGroup = {
+      id: 'group:r66-01',
+      name: 'r66-01',
+      members: [
+        { projectId: project.id, dependsOn: [] },
+        // Passes the group check (http://…), yet is no URL: the probe throws ERR_INVALID_URL.
+        { projectId: post.id, dependsOn: [project.id], debug: true, readiness: { kind: 'http', url: 'http://[bad', timeoutMs: 2000 } },
+      ],
+    };
+    await store.saveGroup(group);
+    const messages = captureMessages();
+    try {
+      const run = groups.runGroup(group.id);
+      await until(() => gate.waiting); // the second member resolves its debugger
+      await until(() => calls.includes('run') && runner.invocations.current(project.id) === undefined); // the first is over
+      gate.open();
+      await run.catch(() => undefined); // the readiness check throws
+      await until(() => runner.invocations.current(post.id) === undefined);
+      assert.ok(!groups.runningGroupIds().includes(group.id), 'nothing of it runs: off the list');
+      await store.saveGroup({ ...group, members: [{ projectId: project.id, dependsOn: [] }] });
+      await groups.runGroup(group.id);
+      assert.ok(!messages.list.some((m) => /already running/.test(m)), `messages: ${messages.list.join(' | ')}`);
+      await until(() => runner.invocations.current(project.id) === undefined);
+    } finally {
+      messages.dispose();
+      provider.dispose();
+      gate.open();
+    }
+  });
+
   // R62-01, a single Run: the project's Stop right after the Run's task was asked for, before
   // its process spawned — the same window as the group's.
-  for (const what of ['run', 'build'] as const) {
-    it(`R62-01: Stop before a ${what === 'run' ? 'Run\'s program' : 'Run\'s build'} spawns stops it`, async () => {
+  for (const [what, when] of [
+    ['run', 'handed'],
+    ['build', 'handed'],
+    ['run', 'requested'],
+    ['build', 'requested'],
+  ] as const) {
+    const label = what === 'run' ? 'Run\'s program' : 'Run\'s build';
+    const name =
+      when === 'handed'
+        ? `R62-01: Stop before a ${label} spawns stops it`
+        : `R64-02: Stop after a ${label} is requested, before VS Code answers, stops it`;
+    it(name, async () => {
       arm(undefined);
       runMs = 20000;
       buildMs = what === 'build' ? 20000 : 0;
       taskType = 'devSwitcher.test'; // a DevSwitcher task: what Stop ends
       const runner = new TaskRunner();
       const o = orchestrator(runner);
-      const seen = onAsked(what, () => void o.stop());
+      const seen = onAsked(what, () => void o.stop(), when);
       try {
         const at = Date.now();
         await o.run();
