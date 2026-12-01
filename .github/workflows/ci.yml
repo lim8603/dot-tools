@@ -1,0 +1,33 @@
+name: CI
+
+# Every push runs the checks a change must pass before it is reviewed or released
+# (ADR-028): types, lint, unit tests and the bundle. Windows, as the extension is
+# developed and released from Windows; integration tests run in their own job.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Types, lint, unit, bundle
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check-types
+      - run: npm run lint
+      - run: npm run test:unit
+      - run: npm run package
