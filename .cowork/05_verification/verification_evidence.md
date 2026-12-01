@@ -447,3 +447,10 @@
 - R62-02: R44-02 3건 통과, 통합 전체에서 「rejected promise not handled」 경고 사라짐.
 - 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 110 + 1 pending(POSIX 전용) · 멀티루트 4. 통합 전체 2회 같은 결과.
 - 미확인: 프로젝트 Stop이 그룹 멤버에 닿을 때의 그룹 쪽 알림(그룹 래퍼를 거치지 않음 — 이전과 같음), 시작 알림 GUI 클릭 · 렌더링, cppvsdbg Restart 뒤 그룹 해체, coreclr 표식 보존, 원격 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #055, 2026-12-01)
+
+- 검토 범위 `e1293b7..61a133e`, 코드 `6f2bf6c`. 실제 VS Code 1.148.0에서 #054의 spawn 전 Stop Group은 PID·포트·점유를 정리하고 「stopped run group」을 한 번 알렸다. 같은 시점의 시작 알림 취소는 「cancelled」 한 번을 알렸다. spawn 전 정지한 태스크의 준비 결과는 `{started:false}`였다. 이전 TCP 의존 실패 경로에서 R60-01 유지. 실행 응답 후 spawn 전에 호출한 단독 Run·Build Stop도 정리됐다.
+- Stop Group 및 Stop All은 실행 중 A를 추적하는 상태에서 준비 중인 B의 시작을 막았다. Stop All은 시작을 마친 그룹 1개만 집계했고 시작 중 그룹은 개별 정지 알림을 냈다. 추적하지 못한 실제 js-debug 세션은 해당 이름을 담은 정지 경고 1회와 살아 있는 포트를 확인했다.
+- **R64-01·02 · B(중간 2건).** 선행 멤버 종료로 추적 목록이 빈 시작 중 그룹은 그룹 메뉴의 Stop All 대상에서 빠졌고 B가 기동했다. B 기동 뒤에도 Stop Group은 그룹이 실행 중이 아니라고 알렸다. 별도로 태스크 실행 응답 이전의 프로젝트 Stop은 콜백을 찾지 못해 Run·Build가 계속 실행됐다. 두 사례를 기준 `e1293b7` 제품 모듈로도 확인했다.
+- 타입 검사·린트·범위 `git diff --check` 통과. 단위 493건, VS Code 통합 단일 루트 110건(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4건 통과 및 R62-02 미처리 거절 경고 없음. GUI 클릭과 렌더링, 원격 호스트, VSIX는 미검증. 재현 기록은 `session_2026-12-01_055.md` 참조.
