@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -170,7 +170,9 @@ describe('VS solution members build in their solution context (ADR-026)', functi
       this.skip();
     }
     msbuild = found!;
-    dir = mkdtempSync(join(tmpdir(), 'ds vs ctx-'));
+    // The long form of the path: MSBuild reports paths long, and a temp folder can be an 8.3
+    // short one (`C:\Users\RUNNER~1\...` on a CI runner) — the same file under another name.
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds vs ctx-')));
     mkdirSync(join(dir, 'app'));
     mkdirSync(join(dir, 'libs', 'My.Lib'), { recursive: true });
     mkdirSync(join(dir, 'x'));

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -141,7 +141,9 @@ describe('VS solution members — review regressions (session #026)', function (
     if (process.platform !== 'win32' || !findMsbuild()) {
       this.skip();
     }
-    dir = mkdtempSync(join(tmpdir(), 'ds vs review-'));
+    // The long form of the path: MSBuild reports paths long, and a temp folder can be an 8.3
+    // short one (`C:\Users\RUNNER~1\...` on a CI runner) — the same file under another name.
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds vs review-')));
     for (const sub of ['app', 'Clean', 'lib', 'x']) {
       mkdirSync(join(dir, sub));
     }
@@ -259,7 +261,7 @@ describe('VS solution members — review regressions (session #026)', function (
 describe('VS chip defaults name an existing solution configuration (R26-05)', () => {
   let dir: string;
   before(() => {
-    dir = mkdtempSync(join(tmpdir(), 'ds-vs-pairs-'));
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-vs-pairs-'))); // long form, as above
     mkdirSync(join(dir, 'app'));
     writeFileSync(join(dir, 'app', 'app.vcxproj'), '<Project />');
     writeFileSync(
@@ -431,7 +433,7 @@ describe('VS solution members — follow-up review regressions (session #029)', 
     if (process.platform !== 'win32' || !findMsbuild()) {
       this.skip();
     }
-    dir = mkdtempSync(join(tmpdir(), 'ds vs 보완-'));
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds vs 보완-'))); // long form, as above
     for (const sub of ['app', 'tool', 'lib']) {
       mkdirSync(join(dir, sub));
     }
