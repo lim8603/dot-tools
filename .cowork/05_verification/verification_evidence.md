@@ -427,3 +427,10 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 493, 통합 단일 106 + 1 pending(POSIX 전용) · 멀티루트 4. 통합은 2회 같은 결과.
 - 관찰(기존): 통합 단일 실행 중 「rejected promise not handled within 1 second: … svc is busy with another action」 경고 1줄. 수정 전 코드(`77ad2fd`)로 돌려도 같은 경고 — 이번 변경과 무관한 시험 쪽 미처리 거절(GROUP_MEMBER_BUSY 경로). 시험은 통과.
 - 미확인: 리뷰 #051의 실제 TCP 게이트 · B 준비 대기 경로 그대로의 재현(이 시험은 그룹 해체 대신 옛 핸들 terminate를 직접 부름), cppvsdbg Restart 뒤 그룹 해체, coreclr 표식 보존, GUI 정지 버튼 · 경고 문구, 원격 호스트, VSIX.
+
+### EV-030 독립 재리뷰 (세션 #054, 2026-12-01)
+
+- 검토 범위 `9a042ca..39756d7`, 코드 `126ce25`. 실제 VS Code 1.148.0에서 그룹 A가 TCP 게이트를 통과한 뒤 B 준비를 멈췄다. A 정상 종료와 점유 해제 뒤 동일 태스크 ID의 단독 A를 시작했다. B 준비 재개 후 그룹이 의존 실패를 보고했고 B의 PID·포트는 종료됐다. 새 A는 프로젝트 Stop까지 유지됐다. `77ad2fd` TaskRunner 대조군에서는 새 A까지 종료됐다. R60-01 해소.
+- **R62-01 · B(중간).** 태스크 핸들 추적 직후 spawn 이벤트 전에 Stop Group을 호출했다. VS Code가 `Task to terminate not found`를 기록했고, 제품의 종료 안내 뒤에도 멤버가 시작해 실행을 이어갔다. spawn 뒤 Stop Group 재호출로 PID·포트·점유를 정리했다. 수정본 2회와 `77ad2fd` 대조군 1회에서 같았다. 같은 시점의 시작 알림 취소는 두 버전에서 spawn 뒤 프로세스와 점유를 정리했다.
+- **R62-02 · B(낮음).** R44-02의 그룹 Run 종료 테스트가 `startMember`의 거절을 늦게 처리해 `GROUP_MEMBER_BUSY` 경고를 냈다. 제품 `runGroup` 대조에서는 `sequenceGroup`이 즉시 거절을 처리해 busy 알림과 그룹 실패를 보고했고, 미처리 거절은 없었다.
+- 타입 검사·린트·범위 `git diff --check` 통과. 단위 493건, VS Code 통합 단일 루트 106건(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4건 통과. GUI 클릭과 렌더링, 원격 호스트, VSIX는 미검증. 계측과 재현 기록은 `session_2026-12-01_054.md` 참조.
