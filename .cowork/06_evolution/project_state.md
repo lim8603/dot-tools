@@ -16,18 +16,18 @@
 | 팀 규모 | 1인 |
 | 협업 모드 | Active(Task 할당 완료) |
 | 협업 실행 모드 | solo |
-| 현재 Phase | **Evolve** — v1.5.0 Marketplace·GitHub Release 게시 완료(2026-11-29, #034) |
+| 현재 Phase | **Evolve** — v1.5.1 Marketplace·GitHub Release 게시 완료(2026-12-02, #052) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
 | 활성 Milestone | 없음 — **MS-024 Done**(v1.5.0 게시, 2026-11-29). 그룹 실행 뒤 인계는 TASK-079 |
-| 활성 Task | TASK-074~078 Done(MS-024, v1.5.0 게시). **TASK-079 Review** — #057 재리뷰에서 막는 지적 없음 · R64 · R66 · R68 처리 커밋 · 미게시(v1.5.1 후보, 게시 판단 Human) |
-| 상태 | Yellow |
+| 활성 Task | 없음 — TASK-079 Done(v1.5.1 게시, 2026-12-02). TASK-074~078 Done(MS-024, v1.5.0) |
+| 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
 | 마지막 갱신일 | 2026-12-01 |
 | 마지막 갱신자 | AI |
 | 참조 세션 로그 | session_2026-12-01_052.md(작업) · session_2026-12-01_055.md(최신 리뷰) |
-| 최신 배포 | **v1.5.0 Marketplace·GitHub Release 완료**(2026-11-29): main `1fcd3ef` · 태그 `v1.5.0` · GitHub Release(`devswitcher-tools-1.5.0.vsix` 278,508 bytes) · Marketplace `vsce publish` DONE(갤러리 반영은 전파 지연 확인 중, EV-029). 이전 v1.4.0(2026-11-19) |
+| 최신 배포 | **v1.5.1 Marketplace·GitHub Release 완료**(2026-12-02): main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
 - `팀 구성`: `1인` / `확정팀` / `사전배분`
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #052 (2026-12-02): v1.5.1 게시.** Master 「릴리즈」. CHANGELOG [1.5.1] · 릴리즈노트 2종 · 버전. VSIX 격리 설치 1.5.1 확인 · 릴리즈 커밋 CI 초록(46678162963) → main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. TASK-079 Done.
 - **세션 #052 (2026-12-01, 세 번째 순환): TASK-079 R64-01·02 · R66-01 · R68-01·02 처리, 리뷰 #056 · #057.** Master 「고쳐놓고 리뷰 요청, 리뷰 통과하면 커밋 푸쉬」. 시작 중 그룹은 목록 유지 · 요청 순간부터 정지 받음 · 시작이 어떻게 끝나든 빈 그룹은 목록에서 빠짐 · 중복 알림 제거. #057 막는 지적 없음(R68 낮음 2건은 고친 뒤 재리뷰 없이 커밋). 숨은 데스크톱 시험 실행기 `scripts/run-hidden.ps1` 추가(VS Code 창이 작업 화면에 안 뜸). ADR-027 · EV-030. unit 495 · 통합 114 + 1 pending · 멀티 4. **v1.5.1 게시 판단 대기(Human).**
 - **세션 #052 (2026-12-01, CI): GitHub Actions CI 신설 · 첫 초록(ADR-028 · EV-031).** Master 「1번으로 가자」 → 「오늘 제품까지 고쳐」. `windows-latest`에서 check(타입 · eslint · unit · 번들) + integration(실제 VS Code). 첫 실행이 드러낸 것: 시험의 8.3 TEMP 비교(`d4002ff`, 시험만) · **제품 결함** — VS 2022 MSBuild 17이 `-getProperty` 답을 OEM 코드 페이지로 써서 영어 Windows에서 한글 경로가 `??`(`e400d8b`, `-getResultOutputFile` UTF-8 파일로). 실행 46659501459 모두 초록(unit 495 · 통합 110 + 1 pending · 멀티 4). 브랜치 `fix/group-hand-off` 원격 첫 push.
 - **세션 #055 (2026-12-01): TASK-079 독립 재리뷰 완료.** R62-01 원 재현 및 R62-02 경고 해소. 시작 중 추적 목록이 비는 그룹의 Stop All 누락과 태스크 응답 전 프로젝트 Stop 유실(R64-01·02, 중간) 조치 판단 대기. EV-030.
@@ -67,7 +68,7 @@
 
 | Task ID | 제목 | 담당 | 상태 | 마지막 갱신일 | 다음 액션 |
 |---------|------|------|------|---------------|-----------|
-| TASK-079 | 그룹 실행 뒤 인계 | AI | Review | 2026-12-01 | #057 막는 지적 없음 · 처리 커밋 · push(CI) → v1.5.1 게시 Human 판단 |
+| TASK-079 | 그룹 실행 뒤 인계 | AI | Done | 2026-12-02 | v1.5.1 게시 완료 |
 | — | (TASK-074~078 Done — EV-029) | — | — | — | — |
 
 > 과거 완료 Task 상세는 task_registry 및 state_archive.md의 #022 하베스트 참조.
@@ -80,7 +81,7 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
-2. **TASK-079 v1.5.1 게시 판단(Human)** — #057 재리뷰에서 막는 지적 없음(R64-01·02 · R66-01 해소, R68 낮음 2건은 고친 뒤 재리뷰 없이 커밋). 브랜치 `fix/group-hand-off`는 origin과 같고 CI 초록. 게시하면 main 병합 · 버전 · CHANGELOG(그룹 정지 결함 + VS 한글 경로 인코딩) · VSIX · Marketplace. 남은 이월: 그룹 멤버 시작 직전 의존 재확인.
+2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop이 의도대로인지, 영어 Windows + VS 2022에서 비ASCII 경로 Run/Debug. 이월: 그룹 멤버 시작 직전 의존 재확인 · coreclr 표식 실측 · 폴더별 RelativePattern 스캔 · INT-002.
 3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -143,7 +144,7 @@
 
 ## AI 핸드오프 메모
 
-- TASK-079 재개는 v1.5.1 게시 판단부터(위 「다음 시작점」 2). 브랜치 `fix/group-hand-off`(origin 동기, CI 초록). 시험은 `scripts/run-hidden.ps1`로 숨은 데스크톱에서.
+- TASK-079 Done(v1.5.1). 브랜치 `fix/group-hand-off`는 main과 같음(정리 여부 Human). 시험은 `scripts/run-hidden.ps1`로 숨은 데스크톱에서, CI는 push마다(ADR-028).
 - **리뷰 요청 · 회신은 Orca 메일로 자동화(#032, `tooling_environment_guide.md` §6).** 개발 세션이 요청서를 쓰면 그 턴에 같은 프로젝트의 리뷰 세션(기본 Codex)에 `orchestration send --type question`으로 보내고 턴을 끝낸다. 리뷰 세션은 새 로그 + `orchestration reply`로 회신. 첫 왕복: #032 → #033(`msg_81c941473700` → 회신 `msg_aabd39b5ec96`). 명령은 `CLAUDE.md` · `AGENTS.md`.
 - 패키징은 `npm run package:vsix`(@vscode/vsce). `npx vsce`는 옛 패키지 vsce@2.15.0을 받아오니 쓰지 않는다.
 - 이전 완료 메모는 state_archive.md의 #040 이관분 참조.
@@ -154,7 +155,7 @@
 
 | 항목 | 상태 |
 |---|---|
-| TASK-079 v1.5.1 게시 판단 | #057 막는 지적 없음 · 처리 커밋 · CI 초록 — Human 판단 |
+| v1.5.1 실사용 확인 | Human — 그룹 Stop · 디버그 Stop, 영어 Windows의 VS 비ASCII 경로 |
 | v1.5.0 회사 솔루션 실사용 | Human 확인 대기 |
 
 ---
@@ -168,8 +169,8 @@
 | TASK-079 | 의존 실패 해체가 완료된 Debug 핸들을 거쳐 Restart한 프로세스 종료 | Closed | #051 실제 debugpy에서 R58-01 해소, 프로젝트 Stop 유지 확인. EV-030 |
 | TASK-079 | 의존 실패 해체가 완료된 Run 핸들을 거쳐 새 단독 Run 종료 | Closed | #054 실제 VS Code TCP 경로에서 R60-01 해소 검증. EV-030 |
 | TASK-079 | spawn 직전 Stop Group이 멤버를 종료하지 못하고 종료 안내를 표시 | Closed | #055에서 R62-01의 #054 원 재현 해소 확인. EV-030 |
-| TASK-079 | 시작 중 추적 목록이 빈 그룹이 Stop All 대상에서 빠져 다음 멤버가 기동 | Open | #055 R64-01 · B(중간). 기준 및 수정본 실제 VS Code 재현. EV-030 |
-| TASK-079 | 태스크 실행 응답 전 프로젝트 Stop 유실로 단독 Run·Build가 기동 | Open | #055 R64-02 · B(중간). 기준 및 수정본 실제 VS Code 재현. EV-030 |
+| TASK-079 | 시작 중 추적 목록이 빈 그룹이 Stop All 대상에서 빠져 다음 멤버가 기동 | Closed | #055 R64-01 · B(중간). 기준 및 수정본 실제 VS Code 재현. EV-030 |
+| TASK-079 | 태스크 실행 응답 전 프로젝트 Stop 유실로 단독 Run·Build가 기동 | Closed | #055 R64-02 · B(중간). 기준 및 수정본 실제 VS Code 재현. EV-030 |
 
 - `대응 상태`: `Open` / `Mitigating` / `Closed`
 

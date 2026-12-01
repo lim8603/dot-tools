@@ -10,7 +10,7 @@
 |------|------|
 | 이름 | Seunghyun |
 | 역할 (Role ID) | 프로젝트 오너 |
-| 활성 Milestone | 없음 — MS-024 Done(v1.5.0 게시). **TASK-079 Review**(#057 막는 지적 없음, 처리 커밋 · CI 초록, v1.5.1 게시 판단 대기) |
+| 활성 Milestone | 없음 — TASK-079 Done(v1.5.1 게시 2026-12-02) |
 | 마지막 갱신일 | 2026-12-01 |
 | 참조 세션 로그 | session_2026-12-01_052.md(작업) · session_2026-12-01_055.md(최신 리뷰) |
 
@@ -20,7 +20,7 @@
 
 | Task ID | 제목 | 관련 Milestone | 상태 | 진행률 | 블로커 |
 |---------|------|----------------|------|--------|--------|
-| TASK-079 | 그룹 실행 뒤 인계 | — | Review | #057 막는 지적 없음, 처리 커밋 · CI 초록, 미게시 | v1.5.1 게시 판단(Human) |
+| TASK-079 | 그룹 실행 뒤 인계 | — | Done | v1.5.1 게시 완료 | Human 실사용 확인 |
 | TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | MS-024 | Done | 게시 완료 | Human 회사 레포 확인 |
 
 > **🐛 v1.3.1 게시(세션 #021).** Human 실사용 질문에서 v1.3.0 기능의 침묵 결함이 드러났다 — `scan.exclude`를 **폴더의 `.vscode/settings.json`에 쓰면 아무 일도 안 일어남**(`scope` 미선언 → 기본 `window`). **D-27**: `scope: "resource"` + 폴더 uri를 리소스 스코프로 각 폴더 값 읽기(선언만으론 부족). 실사용 검증 PASS. Marketplace·GitHub Release 완료. KB 인사이트 #7·안티패턴 #20. 곁가지로 CLAUDE.md 컨텍스트 블록이 MS-004 시점에 멈춰 있던 것 정정.
@@ -49,7 +49,7 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
-2. **TASK-079 v1.5.1 게시 판단(Human)** — #057 재리뷰에서 막는 지적 없음(R64-01·02 · R66-01 해소, R68 낮음 2건은 고친 뒤 재리뷰 없이 커밋). 브랜치 `fix/group-hand-off`는 origin과 같고 CI 초록. 게시하면 main 병합 · 버전 · CHANGELOG(그룹 정지 결함 + VS 한글 경로 인코딩) · VSIX · Marketplace. 남은 이월: 그룹 멤버 시작 직전 의존 재확인.
+2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로. 이월은 project_state 이월 백로그.
 3. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---

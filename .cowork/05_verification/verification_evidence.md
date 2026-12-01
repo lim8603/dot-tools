@@ -494,3 +494,12 @@
 - **처리(`e400d8b`)**: TargetPath를 `-getResultOutputFile`(UTF-8 파일)로 받고 읽은 뒤 지움. MSB1001(스위치 모름, 17.10 이전)이면 스위치 없이 다시(콘솔). TEMP가 MSBuild가 자르는 문자만 가진 폴더(R36-02)면 콘솔. 결과 파일은 응답 파일과 같은 폴더(`%TEMP%\devswitcher-vs`).
 - 검증: unit 495(파일 답 · MSB1001 재시도 2건 추가), 로컬 통합 단일 110 + 1 pending · 멀티 4, 결과 파일 잔여 0. **실행 46659501459(`e400d8b`): check · integration 모두 초록** — 통합 단일 110 + 1 pending · 멀티 4, R30-02 · R28-01 · R38-01/05 등 한글 · 공백 · NBSP 시험이 러너에서 실제로 돎.
 - 미확인: MSBuild 17.8 · 17.9 실물의 MSB1001 재시도(가짜 exec 단위 시험만), 러너 MSBuild의 정확한 버전(로그 미확인), 영어 Windows의 GUI 조작.
+
+### EV-030 마감 — v1.5.1 게시 (세션 #052, 2026-12-02)
+
+- Master 「릴리즈」. CHANGELOG `[Unreleased]` → `[1.5.1] - 2026-12-02`(Fixed 11 · Known issues 2), `docs/11_릴리즈노트.md` 2.1 v1.5.1 절 · `.cowork/07_delivery/release_note.md` 표 줄, `package.json` · lock 1.5.1. 릴리즈 커밋 `4695c85`.
+- VSIX `release/devswitcher-tools-1.5.1.vsix` 15 파일 275.23 KB(281,834 bytes) — 안에 `scripts/` · 소스 없음, `extension/changelog.md`에 `[1.5.1]`, 번들에 `-getResultOutputFile`. 격리 확장 폴더 설치: `lim8603.devswitcher-tools@1.5.1`.
+- 릴리즈 커밋 CI 실행 46678162963 초록(check · integration).
+- main FF `d0e3a91..4695c85` push · 태그 `v1.5.1` push · GitHub Release https://github.com/lim8603/dot-tools/releases/tag/v1.5.1 (VSIX 281,834 bytes) · `vsce publish --packagePath` DONE 00:26 KST.
+- Marketplace 갤러리 반영: `vsce show` 30초 간격 확인 — 00:34 KST에 1.5.1(게시 뒤 약 8분).
+- 미확인: 실사용(Human) — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로.
