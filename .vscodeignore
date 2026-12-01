@@ -43,3 +43,6 @@ release/**
 images/icon-128.png
 images/icon-512.png
 images/icon-origin.png
+
+# Dev-only scripts (hidden-desktop test runner)
+scripts/**
