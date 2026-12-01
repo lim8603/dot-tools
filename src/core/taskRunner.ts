@@ -141,7 +141,16 @@ export class TaskRunner {
       ready,
       done,
       isRunning: () => spawned && !ended,
-      terminate: () => execution.terminate(),
+      // A task that is over stops nothing (R60-01): VS Code gives a later run of the same task
+      // definition the same id, and terminate goes by that id — so the old handle would end a
+      // Run this one no longer holds. A group's teardown reaches handles long after their run
+      // ended (R48-02); the debug handle keeps the same rule (R58-01). Before the end — still
+      // waiting to spawn, or running — it stops the task as before.
+      terminate: () => {
+        if (!ended) {
+          execution.terminate();
+        }
+      },
     };
   }
 }

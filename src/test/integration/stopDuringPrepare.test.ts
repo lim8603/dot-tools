@@ -964,6 +964,28 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     await until(() => vscode.debug.activeDebugSession === undefined);
   });
 
+  // R60-01: a group's teardown reached a run member's handle after its program was over; a
+  // single Run of the project had started the same task since, which VS Code gives the same
+  // id, and the old handle's terminate ended it. A run that is over stops nothing.
+  it('R60-01: a run that is over stops nothing — not a later Run of the same task', async () => {
+    arm(undefined);
+    runMs = 300;
+    const runner = new TaskRunner();
+    const o = orchestrator(runner);
+    const old = await starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+    assert.deepEqual(await old.ready, { started: true });
+    await until(() => runner.invocations.current(project.id) === undefined); // the member is over
+    runMs = 3000;
+    const run = o.run();
+    await until(() => runner.invocations.current(project.id)?.running === true); // the Run's program lives
+    const at = Date.now();
+    old.terminate(); // the old group tears down
+    // Before the fix the Run never came back: its program was ended under it.
+    const back = await Promise.race([run.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 8000))]);
+    assert.ok(back, 'the Run came back on its own');
+    assert.ok(Date.now() - at > 2000, `the Run's program ran its course (${Date.now() - at} ms)`);
+  });
+
   // R52-03: a finished readiness check of a long-lived shared program stayed attached to its
   // end (and aborted its finished probe then). It lets go as soon as it is over.
   it('R52-03: a finished readiness check stops listening for the program\'s end', async () => {
