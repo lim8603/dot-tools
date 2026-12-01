@@ -29,6 +29,10 @@ export class GroupOrchestrator {
   /** groupId -> the still-running started tasks for that group. */
   private readonly running = new Map<string, StartedTask[]>();
 
+  /** groupId -> the start of a group still starting its members: its Stop Group stops the start
+   *  too — nothing more starts, and the group reports the stop once (R62-01). */
+  private readonly starting = new Map<string, { controller: AbortController; stopped: boolean }>();
+
   /** projectId -> the readiness of the member a group started for it (its spawn, then its
    *  port/HTTP gate), while that member runs — another group that skips the project waits
    *  for it (R46-02). */
@@ -145,13 +149,13 @@ export class GroupOrchestrator {
   /** Stop every running group (teardown all). */
   async stopAll(): Promise<void> {
     const ids = this.runningGroupIds();
+    // A group still starting says its own stop when its start winds down (R62-01).
+    const started = ids.filter((id) => !this.starting.has(id));
     for (const id of ids) {
-      for (const task of [...(this.running.get(id) ?? [])].reverse()) {
-        task.terminate();
-      }
+      this.stopRunning(id); // a group still starting stops its start too (R62-01)
     }
-    if (ids.length > 0) {
-      void vscode.window.showInformationMessage(`DevSwitcher: stopped ${ids.length} run group(s).`);
+    if (started.length > 0) {
+      void vscode.window.showInformationMessage(`DevSwitcher: stopped ${started.length} run group(s).`);
     }
   }
 
@@ -191,26 +195,33 @@ export class GroupOrchestrator {
     // (possibly long) readiness wait; the token drives an AbortSignal threaded into the
     // sequencer and each member's readiness probe.
     const controller = new AbortController();
+    const start = { controller, stopped: false };
+    this.starting.set(groupId, start);
     const stoppedMembers = new Set<string>(); // members the user stopped (R40-03)
     const untrackedMembers = new Set<string>(); // debug members whose session is not known (R48-01)
-    const outcome = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: `DevSwitcher: starting run group "${group.name}"…`,
-        cancellable: true,
-      },
-      (progress, token) => {
-        token.onCancellationRequested(() => controller.abort());
-        const report = (message: string): void => progress.report({ message });
-        return sequenceGroup(
-          plan.layers,
-          (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers),
-          controller.signal,
-          // Only what a member depends on must still be up when it starts (R54-02, ADR-015).
-          new Map(group.members.map((m) => [m.projectId, m.dependsOn])),
-        );
-      },
-    );
+    let outcome: Awaited<ReturnType<typeof sequenceGroup>>;
+    try {
+      outcome = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `DevSwitcher: starting run group "${group.name}"…`,
+          cancellable: true,
+        },
+        (progress, token) => {
+          token.onCancellationRequested(() => controller.abort());
+          const report = (message: string): void => progress.report({ message });
+          return sequenceGroup(
+            plan.layers,
+            (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers),
+            controller.signal,
+            // Only what a member depends on must still be up when it starts (R54-02, ADR-015).
+            new Map(group.members.map((m) => [m.projectId, m.dependsOn])),
+          );
+        },
+      );
+    } finally {
+      this.starting.delete(groupId);
+    }
 
     // A member whose debug session cannot be told apart started, but is neither over nor
     // stoppable by the group — the group's result says so, not only "ran" (R48-01), and an
@@ -226,7 +237,15 @@ export class GroupOrchestrator {
         untrackedNames.length === 0
           ? 'started members were stopped'
           : `started members were stopped, except ${untrackedNames.join(', ')} — its debug session could not be tracked; stop it in the debugger`;
-      if (controller.signal.aborted) {
+      if (start.stopped) {
+        // Stop Group while it started (R62-01): the user's stop, said once — not a cancel or
+        // a failure, and not "started".
+        if (untrackedNames.length === 0) {
+          void vscode.window.showInformationMessage(`DevSwitcher: stopped run group "${group.name}".`);
+        } else {
+          void vscode.window.showWarningMessage(`DevSwitcher: stopped run group "${group.name}" — ${stopped}.`);
+        }
+      } else if (controller.signal.aborted) {
         void vscode.window.showWarningMessage(`DevSwitcher: run group "${group.name}" cancelled — ${stopped}.`);
       } else if (outcome.failed !== undefined && stoppedMembers.has(outcome.failed)) {
         // The user's Stop on one member is a stop, not a failure (R40-03).
@@ -268,19 +287,36 @@ export class GroupOrchestrator {
     say(`DevSwitcher: run group "${group.name}" started ${outcome.started.length} member(s)`);
   }
 
-  /** Stop a running group by terminating its still-running members (teardown). */
+  /**
+   * Stop a running group by terminating its still-running members (teardown). A group still
+   * starting stops its start as well (R62-01): no member starts after the stop — one still
+   * preparing included — and the start reports the stop, once, when it has wound down.
+   */
   async stopGroup(groupId: string): Promise<void> {
     const group = this.store.getGroup(groupId);
     const tracked = this.running.get(groupId);
-    if (!tracked || tracked.length === 0) {
+    const start = this.starting.get(groupId);
+    if (!start && (!tracked || tracked.length === 0)) {
       void vscode.window.showInformationMessage(`DevSwitcher: run group "${group?.name ?? groupId}" is not running.`);
       return;
     }
+    this.stopRunning(groupId);
+    if (!start) {
+      void vscode.window.showInformationMessage(`DevSwitcher: stopped run group "${group?.name ?? groupId}".`);
+    }
+  }
+
+  /** Stop a group's start, if it is still starting, and its started members (R62-01). */
+  private stopRunning(groupId: string): void {
+    const start = this.starting.get(groupId);
+    if (start) {
+      start.stopped = true;
+      start.controller.abort();
+    }
     // Terminate in reverse start order; each termination prunes itself via its done handler.
-    for (const task of [...tracked].reverse()) {
+    for (const task of [...(this.running.get(groupId) ?? [])].reverse()) {
       task.terminate();
     }
-    void vscode.window.showInformationMessage(`DevSwitcher: stopped run group "${group?.name ?? groupId}".`);
   }
 
   /**

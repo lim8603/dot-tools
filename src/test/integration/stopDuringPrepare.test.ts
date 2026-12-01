@@ -57,6 +57,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   let debugMs = 0; // how long the debuggee runs (R40-05)
   const debugMsFor = new Map<string, number>(); // per project (R44-01)
   let trees: string[] = []; // the build trees Delete Build Tree offers (R40-01)
+  let taskType = 'devswitcher-test'; // a `devSwitcher.` type is what Stop ends (R62-01)
   const arm = (name: Step | undefined): void => {
     calls.length = 0;
     gated = name;
@@ -64,6 +65,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     rmSync(marker, { force: true });
     buildMs = 0;
     runMs = 0;
+    taskType = 'devswitcher-test';
     debugMs = 0;
     debugMsFor.clear();
   };
@@ -107,12 +109,13 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     const task = (what: string): vscode.Task => {
       calls.push(what);
       return new vscode.Task(
-        { type: 'devswitcher-test', what, projectId: project.id },
+        { type: taskType, what, projectId: project.id },
         folder,
         `svc ${what}`,
         'test',
         // A build can be made to take a while (R40-02). The task type is not a DevSwitcher
-        // one, so Stop flags the action without terminating it: the build then succeeds.
+        // one (unless a test sets `taskType`), so Stop's scan of the running tasks leaves it
+        // alone; the TaskRunner's own stop still reaches it (R62-01).
         new vscode.ProcessExecution('node', ['-e', `setTimeout(() => {}, ${what === 'build' ? buildMs : runMs})`]),
       );
     };
@@ -311,10 +314,14 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   it('R40-02: Stop during a build that succeeds — no path lookup, no run', async () => {
     arm(undefined);
     buildMs = 1500;
-    const o = orchestrator();
+    const runner = new TaskRunner();
+    // A stop that does not reach the build (VS Code could not end it): the action is flagged,
+    // the build succeeds — and still nothing more starts.
+    runner.stopTask = () => false;
+    const o = orchestrator(runner);
     const run = o.run();
     await until(() => calls.includes('build'));
-    await o.stop(); // the test task is not a DevSwitcher one: flagged, not terminated
+    await o.stop(); // the test task is not a DevSwitcher one, and the runner's stop is held back: flagged, not terminated
     await run;
     assert.deepEqual(calls, ['prepareInvocation', 'validateAction', 'build'], `calls: ${calls.join(', ')}`);
   });
@@ -679,19 +686,27 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
         : starter(groups)(project.id, groupOf(project), [], new AbortController().signal, () => {});
       await until(() => runner.invocations.current(project.id)?.running === true);
       let second: Promise<unknown> | undefined;
+      let rejection: unknown;
       let runningThen: boolean | undefined;
       const sub = vscode.tasks.onDidEndTaskProcess((event) => {
         const def = event.execution.task.definition as { what?: string };
         if (def.what === 'run' && second === undefined) {
           runningThen = runner.invocations.current(project.id)?.running;
-          second = starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {});
+          // Its refusal is taken at once (R62-02): handled only after a later poll, it left
+          // an unhandled-rejection warning in the extension host.
+          second = starter(new GroupOrchestrator(registry, store, runner))(project.id, groupOf(project), [], new AbortController().signal, () => {}).catch(
+            (error: unknown) => {
+              rejection = error;
+            },
+          );
         }
       });
       try {
         await first;
         await until(() => second !== undefined);
         assert.equal(runningThen, false, 'not running in the event that ended it');
-        await assert.rejects(second!, /busy/);
+        await second;
+        assert.match(rejection instanceof Error ? rejection.message : String(rejection), /busy/);
       } finally {
         sub.dispose();
         await until(() => runner.invocations.current(project.id) === undefined);
@@ -985,6 +1000,146 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     assert.ok(back, 'the Run came back on its own');
     assert.ok(Date.now() - at > 2000, `the Run's program ran its course (${Date.now() - at} ms)`);
   });
+
+  // ─── #052: R62-01 — a stop that comes before the process spawns ───
+
+  /** Run `act` right after the first `what` task is asked for — VS Code handed out its
+   *  execution, its process has not spawned yet — and note whether it had spawned by then. */
+  const onAsked = (what: string, act: () => void): { spawnedThen?: boolean; dispose(): void } => {
+    type Execute = (task: vscode.Task) => Thenable<vscode.TaskExecution>;
+    const tasks = vscode.tasks as unknown as { executeTask: Execute };
+    const original = tasks.executeTask;
+    let mine: vscode.TaskExecution | undefined;
+    let spawned = false;
+    const sub = vscode.tasks.onDidStartTaskProcess((event) => {
+      if (event.execution === mine) {
+        spawned = true;
+      }
+    });
+    const seen: { spawnedThen?: boolean; dispose(): void } = {
+      dispose: () => {
+        tasks.executeTask = original;
+        sub.dispose();
+      },
+    };
+    tasks.executeTask = async (task) => {
+      const execution = await original.call(vscode.tasks, task);
+      if ((task.definition as { what?: string }).what === what && mine === undefined) {
+        mine = execution;
+        setImmediate(() => {
+          seen.spawnedThen = spawned;
+          act();
+        });
+      }
+      return execution;
+    };
+    return seen;
+  };
+
+  /** Every notification shown while it is open. */
+  const captureMessages = (): { list: string[]; dispose(): void } => {
+    type Show = (message: string) => Thenable<unknown>;
+    const window = vscode.window as unknown as Record<string, Show>;
+    const kinds = ['showInformationMessage', 'showWarningMessage', 'showErrorMessage'];
+    const originals = kinds.map((kind) => window[kind]);
+    const list: string[] = [];
+    for (const kind of kinds) {
+      window[kind] = (message: string) => {
+        list.push(message);
+        return Promise.resolve(undefined);
+      };
+    }
+    return {
+      list,
+      dispose: () => kinds.forEach((kind, i) => {
+        window[kind] = originals[i];
+      }),
+    };
+  };
+
+  // R62-01: Stop Group right after a member's task was asked for, before its process spawned:
+  // VS Code had no task to end yet, so the stop was lost — the group said "stopped", then
+  // "started 1 member(s)", and the member ran on.
+  it('R62-01: Stop Group before a member\'s process spawns stops it, and the group says only that it stopped', async () => {
+    arm(undefined);
+    runMs = 20000;
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const group: RunGroup = { id: 'group:r62-01a', name: 'r62-01a', members: [{ projectId: project.id, dependsOn: [] }] };
+    await store.saveGroup(group);
+    const seen = onAsked('run', () => void groups.stopGroup(group.id));
+    const messages = captureMessages();
+    try {
+      await groups.runGroup(group.id);
+      await until(() => seen.spawnedThen !== undefined);
+      assert.equal(seen.spawnedThen, false, 'stopped before the spawn');
+      await until(() => runner.invocations.current(project.id) === undefined);
+      assert.ok(!messages.list.some((m) => /started \d+ member/.test(m)), `messages: ${messages.list.join(' | ')}`);
+      assert.ok(messages.list.some((m) => /stopped run group "r62-01a"/.test(m)), `messages: ${messages.list.join(' | ')}`);
+    } finally {
+      seen.dispose();
+      messages.dispose();
+    }
+  });
+
+  // R62-01, the same Stop Group a layer later: it stopped what was running, but the start went
+  // on — a member still preparing came up after the group was stopped.
+  it('R62-01: Stop Group while a later member prepares — that member does not start', async () => {
+    arm('prepareRun');
+    runMs = 20000;
+    const runner = new TaskRunner();
+    const groups = new GroupOrchestrator(registry, store, runner);
+    const group: RunGroup = {
+      id: 'group:r62-01b',
+      name: 'r62-01b',
+      members: [
+        { projectId: project.id, dependsOn: [] },
+        { projectId: post.id, dependsOn: [project.id] },
+      ],
+    };
+    await store.saveGroup(group);
+    const messages = captureMessages();
+    try {
+      const run = groups.runGroup(group.id);
+      await until(() => gate.waiting);
+      const first = gate;
+      first.open(); // the first member's path lookup
+      await until(() => gate !== first && gate.waiting); // the second member's
+      await groups.stopGroup(group.id);
+      gate.open();
+      await run;
+      assert.equal(calls.filter((c) => c === 'run').length, 1, `the second member never started: ${calls.join(', ')}`);
+      await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(post.id) === undefined);
+      assert.ok(!messages.list.some((m) => /started \d+ member/.test(m)), `messages: ${messages.list.join(' | ')}`);
+    } finally {
+      messages.dispose();
+    }
+  });
+
+  // R62-01, a single Run: the project's Stop right after the Run's task was asked for, before
+  // its process spawned — the same window as the group's.
+  for (const what of ['run', 'build'] as const) {
+    it(`R62-01: Stop before a ${what === 'run' ? 'Run\'s program' : 'Run\'s build'} spawns stops it`, async () => {
+      arm(undefined);
+      runMs = 20000;
+      buildMs = what === 'build' ? 20000 : 0;
+      taskType = 'devSwitcher.test'; // a DevSwitcher task: what Stop ends
+      const runner = new TaskRunner();
+      const o = orchestrator(runner);
+      const seen = onAsked(what, () => void o.stop());
+      try {
+        const at = Date.now();
+        await o.run();
+        assert.equal(seen.spawnedThen, false, 'stopped before the spawn');
+        assert.ok(Date.now() - at < 10000, `stopped, not run to its end (${Date.now() - at} ms)`);
+        if (what === 'build') {
+          assert.ok(!calls.includes('run'), `nothing ran after the stopped build: ${calls.join(', ')}`);
+        }
+      } finally {
+        seen.dispose();
+      }
+    });
+  }
 
   // R52-03: a finished readiness check of a long-lived shared program stayed attached to its
   // end (and aborted its finished probe then). It lets go as soon as it is over.

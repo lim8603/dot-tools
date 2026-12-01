@@ -583,9 +583,10 @@ export class Orchestrator {
    * 1. **A running task** (`run`/`build`) — a single-project `run` awaits the process, so a
    *    long-lived service (a web server, a watcher) keeps the task and the busy spinner up
    *    until stopped. We find the task(s) for the active project by their DevSwitcher task
-   *    definition and terminate them; ending the process releases the TaskRunner lock and
-   *    clears the spinner. The project is flagged user-stopped so runCargoTask does not
-   *    surface the termination as a build/run failure.
+   *    definition and terminate them, and the task the TaskRunner holds for it — one not
+   *    spawned yet included, whose stop it keeps until the spawn (R62-01); ending the process
+   *    releases the TaskRunner lock and clears the spinner. The project is flagged
+   *    user-stopped so runCargoTask does not surface the termination as a build/run failure.
    * 2. **An active debug session** — debug sessions are NOT tasks (they don't appear in
    *    `vscode.tasks.taskExecutions`), so a `Debug` started with Ctrl+Alt+D would otherwise
    *    report "nothing running". We stop the project's debug sessions DevSwitcher launched —
@@ -608,8 +609,12 @@ export class Orchestrator {
     // The action under way for this project, whichever entry point started it (Build, Run,
     // Debug, Clean, a run-group member — R38-03): its own stop, which nobody else can clear.
     const invocation = this.taskRunner.invocations.current(activeId);
-    if (executions.length > 0) {
+    // The task the project's run is on, too — asked for but not spawned yet, VS Code cannot
+    // end it, and the TaskRunner keeps the stop until it spawns (R62-01).
+    const held = this.taskRunner.isRunning(activeId);
+    if (executions.length > 0 || held) {
       invocation?.stop(); // suppress the failed toast for this user-initiated stop
+      this.taskRunner.stopTask(activeId);
       for (const execution of executions) {
         execution.terminate();
       }

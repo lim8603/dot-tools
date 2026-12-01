@@ -18,6 +18,8 @@ import type { StartedTask, StartResult, TaskResult } from './types';
  */
 export class TaskRunner {
   private readonly running = new Set<string>();
+  /** How to stop the task each lock key's run is on — one asked for, spawned or not (R62-01). */
+  private readonly stops = new Map<string, () => void>();
 
   /** The one-action-per-project gate both orchestrators share — it covers the steps before
    *  a task, as `running` covers the task itself (R38-03). */
@@ -28,6 +30,18 @@ export class TaskRunner {
     return this.running.has(lockKey);
   }
 
+  /**
+   * Stop the task this lock key's run is on, whether or not its process has spawned yet
+   * (R62-01). Returns whether there was one. Stop goes through here rather than only through
+   * `vscode.tasks.taskExecutions`: a task asked for but not spawned yet is one VS Code cannot
+   * end ("Task to terminate not found") — the stop is kept and made again at the spawn.
+   */
+  stopTask(lockKey: string): boolean {
+    const stop = this.stops.get(lockKey);
+    stop?.();
+    return stop !== undefined;
+  }
+
   async run(task: vscode.Task, lockKey: string): Promise<TaskResult> {
     if (this.running.has(lockKey)) {
       throw new DevSwitcherError('TASK_ALREADY_RUNNING', `A task is already running for ${lockKey}.`);
@@ -35,14 +49,24 @@ export class TaskRunner {
     this.running.add(lockKey);
     try {
       const execution = await vscode.tasks.executeTask(task);
+      const stop = keptStop(execution);
+      this.stops.set(lockKey, stop.request);
       return await new Promise<TaskResult>((resolve) => {
         const subs: vscode.Disposable[] = [];
         const finish = (result: TaskResult): void => {
+          stop.over();
           for (const sub of subs) {
             sub.dispose();
           }
           resolve(result);
         };
+        subs.push(
+          vscode.tasks.onDidStartTaskProcess((event) => {
+            if (event.execution === execution) {
+              stop.spawned();
+            }
+          }),
+        );
         // Normal path: the process exits and carries the exit code.
         subs.push(
           vscode.tasks.onDidEndTaskProcess((event) => {
@@ -64,6 +88,7 @@ export class TaskRunner {
       });
     } finally {
       this.running.delete(lockKey);
+      this.stops.delete(lockKey);
     }
   }
 
@@ -89,6 +114,8 @@ export class TaskRunner {
     }
 
     const subs: vscode.Disposable[] = [];
+    const stop = keptStop(execution);
+    this.stops.set(lockKey, stop.request);
     let spawned = false;
     let ended = false;
     let settleReady!: (result: StartResult) => void;
@@ -105,19 +132,22 @@ export class TaskRunner {
     const done = new Promise<TaskResult>((resolve) => {
       const finish = (result: TaskResult, started: boolean): void => {
         ended = true;
+        stop.over();
         settleReady({ started }); // no-op if readiness already resolved
         for (const sub of subs) {
           sub.dispose();
         }
         this.running.delete(lockKey);
+        this.stops.delete(lockKey);
         resolve(result);
       };
       subs.push(
-        // Readiness (ADR-015): the process spawned — the group may start dependents.
+        // Readiness (ADR-015): the process spawned — the group may start dependents. One
+        // stopped before it spawned is stopped now, and is not ready (R62-01).
         vscode.tasks.onDidStartTaskProcess((event) => {
           if (event.execution === execution) {
             spawned = true;
-            settleReady({ started: true });
+            settleReady({ started: !stop.spawned() });
           }
         }),
         // The service exited (or was terminated) — release the lock, carry the exit code.
@@ -141,16 +171,40 @@ export class TaskRunner {
       ready,
       done,
       isRunning: () => spawned && !ended,
-      // A task that is over stops nothing (R60-01): VS Code gives a later run of the same task
-      // definition the same id, and terminate goes by that id — so the old handle would end a
-      // Run this one no longer holds. A group's teardown reaches handles long after their run
-      // ended (R48-02); the debug handle keeps the same rule (R58-01). Before the end — still
-      // waiting to spawn, or running — it stops the task as before.
-      terminate: () => {
-        if (!ended) {
-          execution.terminate();
-        }
-      },
+      // Kept until the spawn (R62-01), nothing once over (R60-01) — see keptStop. A group's
+      // teardown reaches handles long after their run ended (R48-02); the debug handle keeps
+      // the same rule (R58-01).
+      terminate: stop.request,
     };
   }
+}
+
+/**
+ * A task's stop that holds until its process spawns and does nothing once the task is over.
+ * VS Code ends a task by its id. A task asked for but not spawned yet is not found then
+ * ("Task to terminate not found"), so a stop asked for before the spawn was lost and the
+ * program ran on (R62-01) — it is made again at the spawn. After the end, the id may be a later
+ * run's of the same task definition, one this run no longer holds (R60-01).
+ */
+function keptStop(execution: vscode.TaskExecution): { request(): void; spawned(): boolean; over(): void } {
+  let asked = false;
+  let over = false;
+  return {
+    request: () => {
+      if (!over) {
+        asked = true;
+        execution.terminate();
+      }
+    },
+    /** The process spawned: stops it again if a stop came first. Returns whether one did. */
+    spawned: () => {
+      if (asked && !over) {
+        execution.terminate();
+      }
+      return asked;
+    },
+    over: () => {
+      over = true;
+    },
+  };
 }
