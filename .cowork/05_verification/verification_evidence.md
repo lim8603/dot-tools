@@ -454,3 +454,13 @@
 - Stop Group 및 Stop All은 실행 중 A를 추적하는 상태에서 준비 중인 B의 시작을 막았다. Stop All은 시작을 마친 그룹 1개만 집계했고 시작 중 그룹은 개별 정지 알림을 냈다. 추적하지 못한 실제 js-debug 세션은 해당 이름을 담은 정지 경고 1회와 살아 있는 포트를 확인했다.
 - **R64-01·02 · B(중간 2건).** 선행 멤버 종료로 추적 목록이 빈 시작 중 그룹은 그룹 메뉴의 Stop All 대상에서 빠졌고 B가 기동했다. B 기동 뒤에도 Stop Group은 그룹이 실행 중이 아니라고 알렸다. 별도로 태스크 실행 응답 이전의 프로젝트 Stop은 콜백을 찾지 못해 Run·Build가 계속 실행됐다. 두 사례를 기준 `e1293b7` 제품 모듈로도 확인했다.
 - 타입 검사·린트·범위 `git diff --check` 통과. 단위 493건, VS Code 통합 단일 루트 110건(Windows에서 POSIX 전용 1건 건너뜀)·멀티루트 4건 통과 및 R62-02 미처리 거절 경고 없음. GUI 클릭과 렌더링, 원격 호스트, VSIX는 미검증. 재현 기록은 `session_2026-12-01_055.md` 참조.
+
+## GitHub Actions CI 도입 · VS 경로 인코딩 (EV-031, 2026-12-01)
+
+- ADR-028. `.github/workflows/ci.yml` — 모든 push · 수동 실행, `windows-latest`, Node 24. `check`(타입 · eslint · unit · 번들) · `integration`(실제 VS Code 단일 루트 · 멀티루트).
+- 실행 46655742023(`81eefe7`, check만): 초록. 실행 46656035034(`ce9090d`, integration 추가): 통합 18건 실패 — 전부 VS 솔루션(MSBuild) 시험.
+- **원인 1(시험)**: 러너 TEMP가 8.3 짧은 경로(`C:\Users\RUNNER~1`), MSBuild는 긴 경로를 돌려줌 → 같은 파일을 다른 문자열로 비교. 로컬에서 TEMP를 짧은 경로로 두고 재현(`dstool~1` vs `dstools-shortpath-check`) → 시험 기준 폴더를 `realpathSync.native`로 긴 경로화(`d4002ff`) → 같은 조건 VS 시험 37건 통과. 실행 46657327136: 실패 12건으로 줄어듦.
+- **원인 2(제품 결함)**: 남은 12건은 한글 폴더(「보완」 · 「한글」)가 MSBuild `-getProperty` 콘솔 출력에서 `??`로 깨짐 → Run/Debug 경로가 없는 파일을 가리킴. 이 PC(MSBuild 18.12, ko-KR, 코드 페이지 949)는 `DOTNET_CLI_UI_LANGUAGE=en-US`로도, 949 밖 문자(태국 문자)로도 콘솔이 UTF-8이라 재현 불가 — 차이는 러너의 VS 2022 MSBuild 17(OEM 코드 페이지 출력)로 판단. 영어 Windows + VS 2022 사용자가 비ASCII 경로에서 겪는 결함.
+- **처리(`e400d8b`)**: TargetPath를 `-getResultOutputFile`(UTF-8 파일)로 받고 읽은 뒤 지움. MSB1001(스위치 모름, 17.10 이전)이면 스위치 없이 다시(콘솔). TEMP가 MSBuild가 자르는 문자만 가진 폴더(R36-02)면 콘솔. 결과 파일은 응답 파일과 같은 폴더(`%TEMP%\devswitcher-vs`).
+- 검증: unit 495(파일 답 · MSB1001 재시도 2건 추가), 로컬 통합 단일 110 + 1 pending · 멀티 4, 결과 파일 잔여 0. **실행 46659501459(`e400d8b`): check · integration 모두 초록** — 통합 단일 110 + 1 pending · 멀티 4, R30-02 · R28-01 · R38-01/05 등 한글 · 공백 · NBSP 시험이 러너에서 실제로 돎.
+- 미확인: MSBuild 17.8 · 17.9 실물의 MSB1001 재시도(가짜 exec 단위 시험만), 러너 MSBuild의 정확한 버전(로그 미확인), 영어 Windows의 GUI 조작.

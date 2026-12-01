@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #052 (2026-12-01, CI): GitHub Actions CI 신설 · 첫 초록(ADR-028 · EV-031).** Master 「1번으로 가자」 → 「오늘 제품까지 고쳐」. `windows-latest`에서 check(타입 · eslint · unit · 번들) + integration(실제 VS Code). 첫 실행이 드러낸 것: 시험의 8.3 TEMP 비교(`d4002ff`, 시험만) · **제품 결함** — VS 2022 MSBuild 17이 `-getProperty` 답을 OEM 코드 페이지로 써서 영어 Windows에서 한글 경로가 `??`(`e400d8b`, `-getResultOutputFile` UTF-8 파일로). 실행 46659501459 모두 초록(unit 495 · 통합 110 + 1 pending · 멀티 4). 브랜치 `fix/group-hand-off` 원격 첫 push.
 - **세션 #055 (2026-12-01): TASK-079 독립 재리뷰 완료.** R62-01 원 재현 및 R62-02 경고 해소. 시작 중 추적 목록이 비는 그룹의 Stop All 누락과 태스크 응답 전 프로젝트 Stop 유실(R64-01·02, 중간) 조치 판단 대기. EV-030.
 - **세션 #052 (2026-12-01, 두 번째 순환): TASK-079 재리뷰 #054 지적 R62-01·02 처리 · 재리뷰 요청(미게시).** 코드 `6f2bf6c`. Master 「그렇게 해」. 뜨기 전에 받은 정지는 뜰 때 다시 함(TaskRunner — 그룹 · 단독 Run 프로그램 · 빌드 모두, 단독 Run도 같은 결함이었음) · 시작 중 그룹의 Stop Group은 시작도 취소하고 「stopped」 한 번 · R44-02 시험 거절 즉시 처리. ADR-027 · EV-030. unit 493 · 통합 110 + 1 pending · 멀티루트 4.
 - **세션 #054 (2026-12-01): TASK-079 독립 재리뷰 완료.** 실제 VS Code TCP 경로에서 R60-01 해소. 기준에도 있는 R62-01(B, 중간, spawn 직전 Stop Group 미동작)·R62-02(B, 낮음, 통합 테스트 거절 처리 지연) 조치 판단 대기. EV-030.

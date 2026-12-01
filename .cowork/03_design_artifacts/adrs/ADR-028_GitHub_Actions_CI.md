@@ -41,6 +41,9 @@
 - 리뷰 요청서 · EV에 「CI 실행 #」을 근거로 적을 수 있다.
 - 러너의 VS Code는 그때의 stable이다(개발 PC `.vscode-test`는 1.148.0). 버전 차이로 깨지면 그때 고정을 검토한다.
 - 러너에 없는 도구(debugpy 등)에 기대는 확인은 여전히 리뷰 세션 · 개발 PC의 실측으로 남는다.
+- **첫 실행에서 드러난 것**(EV-031): 개발 PC(한국어 Windows · MSBuild 18)가 가리던 두 가지.
+  1. 러너 TEMP의 8.3 짧은 경로 — 시험이 긴 경로로 비교하도록 고침(시험만).
+  2. **제품 결함**: VS 2022의 MSBuild 17은 `-getProperty` 답을 콘솔에 OEM 코드 페이지로 써서, 영어 Windows에서 한글 경로가 `??`로 깨졌다. TargetPath를 UTF-8 결과 파일(`-getResultOutputFile`)로 받도록 고침. 다른 로캘 · 다른 MSBuild에서만 드러나는 결함을 잡는 것이 CI의 실제 몫이다.
 
 ## 관련
 
