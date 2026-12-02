@@ -511,3 +511,22 @@
 - **수정 전 대조(오케스트레이터만 되돌림): 통합 실패** — `prepareInvocation, validateAction, build, prepareRun, run`이 두 번(pre도 빌드 · 실행). 수정 후 통과: run · build 각 한 번(svc만), `pre2` 없음, 오류 알림 한 번(「"svc" was ready, then ended」).
 - 검증: tsc · eslint · `git diff --check` Pass, unit 497, 숨은 데스크톱 통합 단일 115 + 1 pending · 멀티 4(21:40~21:43 KST).
 - 미확인: 디버그 멤버 경로의 실측(같은 `goOn`을 거치지만 이번 시험은 Run 멤버), CI 실행(push 전).
+
+### EV-032 독립 리뷰 (세션 #059, 2026-12-02)
+
+- 검토 범위 `5d9cc11..52645fa`, 코드 `52dd0e0`. 실제 VS Code 1.148.0에서 디버그 멤버의 첫 post-build 명령 도중, 그리고 디버그 설정 해석 도중 A가 종료되는 두 경계를 실측했다. 수정본은 다음 명령 및 디버그 시작을 차단했다. 기준은 두 경로에서 실제 js-debug를 시작했다가 해체했다. 진행 중이던 빌드·명령은 프로세스가 종료 결과를 반환할 때까지 실행됐다.
+- **R70-01 · A(중간)**. 같은 멤버의 빌드 종료 코드 23과 post-build 비정상 종료가 의존 종료 보고로 대체됐다. 기준은 빌드·명령의 오류를 표시했다. 서로 다른 같은 층 멤버의 독립 실패와 의존 종료를 겹치게 하면 수정본은 두 오류를 각각 표시했다.
+- **R70-02 · B(중간)**. 최종 확인 후 B의 spawn을 지연시키거나 B 준비 확인을 늦게 성공시키면 두 버전 모두 A 종료를 지목하고 B를 해체했다. B 준비 확인이 타임아웃되면 두 버전 모두 타임아웃까지 기다린 뒤 B만 실패로 지목했다.
+- **R70-03 · B(낮음)**. `prepareInvocation`이 끝난 뒤 A 종료 및 캐시 무효화 조건에서 `validateAction`이 실제 CMake configure를 한 번 더 수행했다. 수정본은 그 뒤 B의 Run을 막았다. 캐시 무효화 시점은 하네스에서 통제했다.
+- 타입 검사·린트·`git diff --check`·번들 및 시험 컴파일 통과. 단위 497건, 숨은 데스크톱 VS Code 통합 단일 루트 115건(Windows POSIX 전용 1건 건너뜀)·멀티루트 4건 통과. R70-01 조치 및 재검증까지 게시 보류 권고. 상세 `session_2026-12-02_059.md`.
+
+## coreclr 실행 표식 실측 (EV-033, 세션 #058, 2026-12-02)
+
+- TASK-081 · v1.5.1 Known issue 1. 코드 변경 없음 — 실측만.
+- 환경: VS Code 1.149.0(시험용 압축본) 숨은 데스크톱, 확장 폴더에 C# 2.160.4 · C# Dev Kit 3.40.215 · .NET Install Tool 3.2.0만, .NET SDK 11.0.100. 대상: `dotnet new console`(PID를 파일에 쓰고 60 s 대기). DevSwitcher 경로는 제품 모듈 그대로(`out/core` — AdapterRegistry · Orchestrator · GroupOrchestrator, 실제 dotnet 어댑터의 빌드 · `createDebugConfig`). 하네스는 저장소 밖(스크래치) + `out/measure-coreclr/`(gitignore), 커밋 안 함.
+- **A. Debug**: coreclr 세션 구성에 `__devSwitcherLaunch` 표식이 남음(C# 확장의 구성 해석이 `hotReloadOnSave` · `justMyCode` 등 13개 키를 더하지만 표식은 지우지 않음). `launchedProjectOf` = 그 프로젝트, 「cannot tell which debug session」 경고 없음. 프로젝트 Stop → 세션 끝 · 디버기 프로세스 사라짐.
+- **B. Restart**: VS Code가 coreclr 세션을 **같은 세션 id · 같은 표식**으로 다시 시작(시작 2회 · 끝 1회), 디버기 PID 바뀜 — debugpy · cppvsdbg와 같은 방식(R52-01). Restart 뒤에도 그 세션은 프로젝트의 것, 프로젝트 Stop → 새 디버기 · 옛 디버기 모두 사라짐, 활성 세션 없음.
+- **C. 그룹 Debug 멤버**: 「started 1 member(s)」(추적 불가 아님), 세션 표식 있음. Stop Group → 디버기 사라짐, 「stopped run group」 한 번, 세션 끝 이벤트 뒤 그룹이 실행 목록에서 빠짐.
+- 실행 3회: 1회째는 dotnet 어댑터의 필수 확장(C# Dev Kit)이 없어 「debug cancelled」 — 하네스 환경 문제, Dev Kit 추가 뒤 2 · 3회째 모두 통과. 3회째 A는 앞 실행이 남긴 PID 파일을 읽어 A의 PID 판정은 2회째 값을 씀(B · C는 파일을 지운 뒤라 유효).
+- 결론: **coreclr도 표식이 남는다** — 실측한 디버거 6종(js-debug · CodeLLDB · debugpy · Delve · cppvsdbg · coreclr) 모두. v1.5.2 CHANGELOG에서 Known issue 1의 「coreclr is not measured yet」을 걷어 낸다(TASK-082). 표식을 지우는 구성 제공자가 있으면 추적 불가로 알리는 동작(R50-01)은 그대로 둔다.
+- 미확인: Hot Reload 켠 상태 · C# Dev Kit 없이 C# 확장만 있는 구성(DevSwitcher는 Dev Kit을 요구) · 첨부(attach) 모드.
