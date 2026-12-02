@@ -12,6 +12,9 @@ import type { StateStore } from './stateStore';
 import type { TaskRunner } from './taskRunner';
 import type { InvocationConfig, LanguageAdapter, ProjectInfo, ReadinessProbe, RunGroup, Selection, StartedTask } from './types';
 
+/** A member that stopped on its way to start because a member it depends on ended. */
+const DEPENDENCY_ENDED = 'GROUP_MEMBER_DEPENDENCY_ENDED';
+
 /**
  * GroupOrchestrator — starts and stops run groups (TASK-037, C-6 / MS-013 / ADR-015).
  *
@@ -212,7 +215,8 @@ export class GroupOrchestrator {
           const report = (message: string): void => progress.report({ message });
           return sequenceGroup(
             plan.layers,
-            (projectId) => this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers),
+            (projectId, dependenciesUp) =>
+              this.startMember(projectId, group, tracked, controller.signal, report, stoppedMembers, untrackedMembers, dependenciesUp),
             controller.signal,
             // Only what a member depends on must still be up when it starts (R54-02, ADR-015).
             new Map(group.members.map((m) => [m.projectId, m.dependsOn])),
@@ -335,6 +339,9 @@ export class GroupOrchestrator {
    * and throws so sequenceGroup aborts + tears down. When the member declares a readiness
    * gate (MS-018 / ADR-018), its `ready` waits for the port/HTTP probe (honouring `signal`)
    * before reporting ready, so dependents start only once the service actually responds.
+   * `dependenciesUp` (from the sequencer) says whether what the member depends on still runs:
+   * asked before every step that starts something, so a member whose dependency ended while it
+   * prepared starts nothing more (R58-01 follow-up).
    */
   private async startMember(
     projectId: string,
@@ -344,6 +351,7 @@ export class GroupOrchestrator {
     report: (message: string) => void,
     stoppedMembers?: Set<string>,
     untrackedMembers?: Set<string>,
+    dependenciesUp: () => boolean = () => true,
   ): Promise<MemberHandle> {
     // The project's program is already running — an individual Run or Debug, or another
     // group's member. Treat it as ready and don't start or track it: the dependency chain
@@ -410,17 +418,24 @@ export class GroupOrchestrator {
       // A cancelled start begins nothing more: checked before every step that starts
       // something (pre-build, build, post-build, the run task, the debugger) — not only
       // before the last one, since each await in between can see the cancel (R34-03 · R36-04).
-      // A Stop on the project counts the same as the group's cancel (R38-03).
+      // A Stop on the project counts the same as the group's cancel (R38-03). A member whose
+      // dependency ended meanwhile starts nothing more either (R58-01 follow-up): the group
+      // fails on that dependency, so the member says nothing of its own.
       const cancelled = (): boolean => signal.aborted || own.stopped;
       const goOn = (): void => {
         if (cancelled()) {
           throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
         }
+        if (!dependenciesUp()) {
+          throw new DevSwitcherError(DEPENDENCY_ENDED, `${project.name}: a member it depends on ended before it started.`);
+        }
       };
-      // A build-event phase that did not succeed: cancelled (between its commands, R38-02),
-      // or a command that failed.
+      const halted = (): boolean => cancelled() || !dependenciesUp(); // between build-event commands
+      // A build-event phase that did not succeed: halted (between its commands, R38-02), or a
+      // command that failed.
       const phaseFailed = (phase: 'pre' | 'post', result: Exclude<BuildEventsResult, { ok: true }>): never => {
         if (result.cancelled === true) {
+          goOn(); // says why: the cancel, or the dependency that ended
           throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
         }
         throw new DevSwitcherError('GROUP_MEMBER_BUILD_FAILED', `${project.name}: ${describeBuildEventFailure(phase, result)}`);
@@ -439,7 +454,7 @@ export class GroupOrchestrator {
       goOn();
       // Pre-build commands run first, as for an individual Run/Debug (R-5) — a member
       // whose code generation lives there would otherwise start stale.
-      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre', cancelled);
+      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre', halted);
       if (!pre.ok) {
         phaseFailed('pre', pre);
       }
@@ -465,7 +480,7 @@ export class GroupOrchestrator {
       // A debug member's post-build follows its build, before the debugger starts.
       if (launchDebug && needsBuild) {
         goOn();
-        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', cancelled);
+        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', halted);
         if (!post.ok) {
           phaseFailed('post', post);
         }
@@ -572,8 +587,10 @@ export class GroupOrchestrator {
       if (invocation?.stopped === true) {
         stoppedMembers?.add(projectId);
       }
-      // A cancel is the user's own doing — runGroup reports it once; no error per member.
-      if (!signal.aborted && invocation?.stopped !== true) {
+      // A cancel is the user's own doing — runGroup reports it once; no error per member. A
+      // dependency that ended is reported by runGroup too, naming it (R58-01 follow-up).
+      const dependencyEnded = error instanceof DevSwitcherError && error.code === DEPENDENCY_ENDED;
+      if (!signal.aborted && invocation?.stopped !== true && !dependencyEnded) {
         const message = error instanceof Error ? error.message : String(error);
         void vscode.window.showErrorMessage(`DevSwitcher: ${message}`);
       }

@@ -267,6 +267,66 @@ describe('sequenceGroup', () => {
     assert.ok(events.includes('term:b'), `b is torn down, not left running: ${events.join(', ')}`);
   });
 
+  // R58-01 follow-up: R56-01 caught the ended dependency only once the dependent was ready —
+  // the dependent had started (and left traces) by then. Each member now asks, on its way to
+  // start, whether what it depends on is still up; one that finds it ended starts nothing.
+  it('R58-01 follow-up: a member that finds its dependency ended on its way starts nothing, and the group fails on the dependency', async () => {
+    const events: string[] = [];
+    const ready = new Map<string, (result: { started: boolean }) => void>();
+    const onTheWay = new Map<string, () => void>(); // the member prepares until the test lets it go
+    let aAlive = true;
+    const startMember = async (projectId: string, dependenciesUp: () => boolean): Promise<MemberHandle> => {
+      events.push(`prepare:${projectId}`);
+      await new Promise<void>((resolve) => onTheWay.set(projectId, resolve));
+      if (!dependenciesUp()) {
+        throw new Error(`${projectId}: dependency ended`);
+      }
+      events.push(`start:${projectId}`);
+      return {
+        ready: new Promise((resolve) => ready.set(projectId, resolve)),
+        stillReady: projectId === 'a' ? () => aAlive : undefined,
+        terminate: () => events.push(`term:${projectId}`),
+      };
+    };
+    const dependencies = new Map<string, string[]>([
+      ['a', []],
+      ['b', ['a']],
+    ]);
+    const run = sequenceGroup([['a'], ['b']], startMember, undefined, dependencies);
+    await settle();
+    onTheWay.get('a')!();
+    await settle();
+    ready.get('a')!({ started: true });
+    await settle();
+    assert.ok(events.includes('prepare:b'), 'a was up when b began');
+    aAlive = false; // a ended while b prepared
+    onTheWay.get('b')!();
+    assert.deepEqual(await run, { started: [], aborted: true, failed: 'a', ended: true });
+    assert.ok(!events.includes('start:b'), `b never started: ${events.join(', ')}`);
+    assert.ok(events.includes('term:a'), `what did start is torn down: ${events.join(', ')}`);
+  });
+
+  // R54-02's scope holds on the way too: a member asks only about what it depends on.
+  it('R58-01 follow-up: a member does not stop for an ended member it does not depend on', async () => {
+    const asked: Record<string, boolean> = {};
+    let aAlive = true;
+    const startMember = async (projectId: string, dependenciesUp: () => boolean): Promise<MemberHandle> => {
+      if (projectId === 'z') {
+        aAlive = false; // a ends just as z (which needs only x) is on its way
+      }
+      asked[projectId] = dependenciesUp();
+      return { ready: Promise.resolve({ started: true }), stillReady: projectId === 'a' ? () => aAlive : undefined, terminate: () => {} };
+    };
+    const dependencies = new Map<string, string[]>([
+      ['a', []],
+      ['x', []],
+      ['z', ['x']],
+    ]);
+    const outcome = await sequenceGroup([['a', 'x'], ['z']], startMember, undefined, dependencies);
+    assert.equal(asked.z, true, 'z depends on x only');
+    assert.deepEqual(outcome, { started: ['a', 'x', 'z'], aborted: false });
+  });
+
   // ADR-015: a member without a gate is ready at its spawn — it may be one-shot (a migration)
   // and end before its dependents start. No stillReady, no check.
   it('R50-03: a member with no stillReady (one-shot) that ended still lets its dependents start', async () => {

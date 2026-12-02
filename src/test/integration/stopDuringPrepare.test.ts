@@ -1348,4 +1348,57 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     }
     await until(() => vscode.debug.activeDebugSession === undefined);
   });
+
+  // ─── R58-01 follow-up (#058): the dependency is checked on the member's way to start ───
+
+  // A service the member depends on ended while the member ran its pre-build: the member went
+  // on to build and start its program, and only then did the group (R56-01) fail and tear it
+  // down. It now starts nothing more — not its next pre-build command, its build or its run.
+  it('R58-01 follow-up: a member whose dependency ends while it prepares starts nothing more', async () => {
+    arm(undefined);
+    runMs = 20000;
+    rmSync(events, { force: true });
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    const group: RunGroup = {
+      id: 'group:r58-follow-up',
+      name: 'r58-follow-up',
+      members: [
+        { projectId: project.id, dependsOn: [], readiness: { kind: 'port', port, timeoutMs: 5000 } },
+        { projectId: pre.id, dependsOn: [project.id] }, // its pre-build takes 1.5 s
+      ],
+    };
+    await store.saveGroup(group);
+    const window = vscode.window as unknown as { showErrorMessage: (message: string) => Thenable<unknown> };
+    const original = window.showErrorMessage;
+    const errors: string[] = [];
+    window.showErrorMessage = (message: string) => {
+      errors.push(message);
+      return Promise.resolve(undefined);
+    };
+    const runner = new TaskRunner();
+    try {
+      const run = new GroupOrchestrator(registry, store, runner).runGroup(group.id);
+      await until(() => said().includes('pre1'));
+      for (const execution of vscode.tasks.taskExecutions) {
+        if ((execution.task.definition as { what?: string }).what === 'run') {
+          execution.terminate(); // the service ends while "pre" runs its first pre-build command
+        }
+      }
+      await run;
+      assert.deepEqual(calls.filter((c) => c === 'run'), ['run'], `only the service ran: ${calls.join(', ')}`);
+      assert.deepEqual(calls.filter((c) => c === 'build'), ['build'], `only the service built: ${calls.join(', ')}`);
+      assert.ok(!said().includes('pre2'), `no further pre-build command: ${said().join(', ')}`);
+      const result = errors.find((message) => message.includes('aborted'));
+      assert.ok(result, `the group reported its abort: ${errors.join(' | ')}`);
+      assert.match(result, /"svc" was ready, then ended/, 'names the dependency that ended');
+      assert.equal(errors.length, 1, `said once, not again by the member: ${errors.join(' | ')}`);
+    } finally {
+      window.showErrorMessage = original;
+      await store.deleteGroup(group.id);
+      server.close();
+      await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(pre.id) === undefined);
+    }
+  });
 });

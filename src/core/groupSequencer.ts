@@ -16,8 +16,8 @@ export interface MemberHandle {
   ready: Promise<{ started: boolean }>;
   /** Whether the member is still ready now — for a member that must stay up for its
    *  dependents (a service behind a readiness gate, or another group's program this group
-   *  skipped). Asked right before a member that depends on it starts, and again once that
-   *  member is ready: one that ended while a sibling, a later layer or that member was still
+   *  skipped). Asked right before a member that depends on it starts, by that member before
+   *  each step it starts (R58-01 follow-up), and again once that member is ready: one that ended while a sibling, a later layer or that member was still
    *  coming up is not ready for it (R50-03 · R52-02 · R54-02 · R56-01). Absent: its readiness holds once given (a member without a gate may be one-shot
    *  — ADR-015's spawn readiness). */
   stillReady?(): boolean;
@@ -34,7 +34,8 @@ export interface SequenceOutcome {
   /** The member that failed to start (set only when aborted). */
   failed?: string;
   /** true when `failed` had been ready but ended before a member that depends on it started
-   *  or became ready (R50-03 · R54-02 · R56-01). */
+   *  or became ready (R50-03 · R54-02 · R56-01), or while that member was still on its way to
+   *  start (R58-01 follow-up). */
   ended?: boolean;
 }
 
@@ -58,10 +59,16 @@ export interface SequenceOutcome {
  * member a member of that layer depends on must still be ready (`stillReady`) — it may have
  * ended while a later layer came up (R50-03 · R52-02), or while this one did. A member nothing about to start depends on is not asked: a branch of the
  * group that does not need it goes on. Without `dependencies`, every earlier member counts.
+ *
+ * Each member is also handed `dependenciesUp` (R58-01 follow-up): whether what it depends on
+ * is still ready right now. The member asks it before every step that starts something — its
+ * pre-build commands, its build, the program itself — and starts nothing more once a
+ * dependency has ended, rather than starting and being torn down. The member then throws; the
+ * group fails on the ended dependency, as for the checks around the layer.
  */
 export async function sequenceGroup(
   layers: string[][],
-  startMember: (projectId: string) => Promise<MemberHandle>,
+  startMember: (projectId: string, dependenciesUp: () => boolean) => Promise<MemberHandle>,
   signal?: AbortLike,
   dependencies?: ReadonlyMap<string, readonly string[]>,
 ): Promise<SequenceOutcome> {
@@ -73,6 +80,12 @@ export async function sequenceGroup(
     for (const handle of [...handles].reverse()) {
       handle.terminate();
     }
+  };
+  const dependsOn = (projectId: string): string[] =>
+    dependencies ? [...(dependencies.get(projectId) ?? [])] : [...ready.keys()];
+  const failedOn = (projectId: string): SequenceOutcome => {
+    teardown();
+    return { started: started.filter((id) => id !== projectId), aborted: true, failed: projectId, ended: true };
   };
 
   for (const layer of layers) {
@@ -89,11 +102,21 @@ export async function sequenceGroup(
     const lost = (): SequenceOutcome | undefined => {
       for (const projectId of needed) {
         if (ready.get(projectId)?.stillReady?.() === false) {
-          teardown();
-          return { started: started.filter((id) => id !== projectId), aborted: true, failed: projectId, ended: true };
+          return failedOn(projectId);
         }
       }
       return undefined;
+    };
+    // A dependency a member of this layer found ended on its way to start (R58-01 follow-up).
+    let endedOnTheWay: string | undefined;
+    const upFor = (projectId: string) => (): boolean => {
+      for (const dependency of dependsOn(projectId)) {
+        if (ready.get(dependency)?.stillReady?.() === false) {
+          endedOnTheWay ??= dependency;
+          return false;
+        }
+      }
+      return true;
     };
     const lostBefore = lost();
     if (lostBefore) {
@@ -103,7 +126,7 @@ export async function sequenceGroup(
     const startedLayer = await Promise.all(
       layer.map(async (projectId) => {
         try {
-          return { projectId, handle: await startMember(projectId) };
+          return { projectId, handle: await startMember(projectId, upFor(projectId)) };
         } catch {
           return { projectId, handle: undefined as MemberHandle | undefined };
         }
@@ -118,6 +141,9 @@ export async function sequenceGroup(
       }
     }
     const failedStart = startedLayer.find((entry) => !entry.handle);
+    if (failedStart && endedOnTheWay !== undefined) {
+      return failedOn(endedOnTheWay); // the cause is the dependency that ended, not the member
+    }
     if (failedStart) {
       teardown();
       return { started, aborted: true, failed: failedStart.projectId };
