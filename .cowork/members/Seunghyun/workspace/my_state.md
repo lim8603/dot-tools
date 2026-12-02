@@ -54,7 +54,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
 2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로. 이월은 project_state 이월 백로그.
-3. **TASK-080 #059 지적 조치 판단** — 브랜치 `fix/group-dependency-recheck`. R70-01 조치 및 재검증까지 게시 보류 권고. `session_2026-12-02_059.md`와 EV-032 참조.
+3. **TASK-080 #059 지적 조치 판단** — Master에게 「R70-01~03 세 건 모두 고치고 재리뷰?」 물음(권고: 세 건 모두). 답 → 처리 → 재리뷰(R72) → TASK-082 v1.5.2. 브랜치 `fix/group-dependency-recheck`(로컬 전용 · 미push). 상세 `session_2026-12-02_058.md` 마감 절 · `_059.md` · EV-032. TASK-081 Done(EV-033).
 4. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---
