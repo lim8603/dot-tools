@@ -10,7 +10,7 @@
 |------|------|
 | 이름 | Seunghyun |
 | 역할 (Role ID) | 프로젝트 오너 |
-| 활성 Milestone | 없음 — TASK-079 Done(v1.5.1 게시 2026-12-02) |
+| 활성 Milestone | MS-025(v1.5.2, In Progress) → MS-026(v1.6.0, Planned) |
 | 마지막 갱신일 | 2026-12-02 |
 | 참조 세션 로그 | session_2026-12-02_058.md(최신 작업) · session_2026-12-01_057.md(최신 리뷰) |
 
