@@ -19,14 +19,14 @@
 | 현재 Phase | **Evolve** — v1.5.1 Marketplace·GitHub Release 게시 완료(2026-12-02, #052) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
 | 활성 Milestone | 없음 — **MS-024 Done**(v1.5.0 게시, 2026-11-29). 그룹 실행 뒤 인계는 TASK-079 |
-| 활성 Task | 없음 — TASK-079 Done(v1.5.1 게시, 2026-12-02). TASK-074~078 Done(MS-024, v1.5.0) |
+| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Review(코드 `52dd0e0`, 리뷰 · 게시 판단 대기). TASK-079 Done(v1.5.1) |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
 | 마지막 갱신일 | 2026-12-02 |
 | 마지막 갱신자 | AI |
-| 참조 세션 로그 | session_2026-12-01_052.md(작업 · 마감) · session_2026-12-01_057.md(최신 리뷰) |
+| 참조 세션 로그 | session_2026-12-02_058.md(최신 작업) · session_2026-12-01_057.md(최신 리뷰) |
 | 최신 배포 | **v1.5.1 Marketplace·GitHub Release 완료**(2026-12-02): main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #058 (2026-12-02): TASK-080 그룹 멤버 시작 직전 의존 재확인.** Master 「의존 재확인으로 가자」. 시퀀서가 멤버마다 직접 의존 확인 함수를 넘기고, 멤버는 시작하는 모든 단계(빌드 전 명령 사이사이 · 빌드 · Run/Debug 호출) 직전에 물어 의존이 끝났으면 아무것도 더 시작하지 않음 — 그룹은 그 의존 이름으로 실패를 한 번 알림. 수정 전 통합 실패(pre가 빌드 · 실행) → 후 통과. ADR-027 · EV-032. unit 497 · 통합 115 + 1 pending · 멀티 4. 코드 `52dd0e0`(`fix/group-dependency-recheck`), 리뷰 · 게시 판단 대기.
 - **세션 #052 (2026-12-02): v1.5.1 게시.** Master 「릴리즈」. CHANGELOG [1.5.1] · 릴리즈노트 2종 · 버전. VSIX 격리 설치 1.5.1 확인 · 릴리즈 커밋 CI 초록(46678162963) → main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. TASK-079 Done.
 - **세션 #052 (2026-12-01, 세 번째 순환): TASK-079 R64-01·02 · R66-01 · R68-01·02 처리, 리뷰 #056 · #057.** Master 「고쳐놓고 리뷰 요청, 리뷰 통과하면 커밋 푸쉬」. 시작 중 그룹은 목록 유지 · 요청 순간부터 정지 받음 · 시작이 어떻게 끝나든 빈 그룹은 목록에서 빠짐 · 중복 알림 제거. #057 막는 지적 없음(R68 낮음 2건은 고친 뒤 재리뷰 없이 커밋). 숨은 데스크톱 시험 실행기 `scripts/run-hidden.ps1` 추가(VS Code 창이 작업 화면에 안 뜸). ADR-027 · EV-030. unit 495 · 통합 114 + 1 pending · 멀티 4. **v1.5.1 게시 판단 대기(Human).**
 - **세션 #052 (2026-12-01, CI): GitHub Actions CI 신설 · 첫 초록(ADR-028 · EV-031).** Master 「1번으로 가자」 → 「오늘 제품까지 고쳐」. `windows-latest`에서 check(타입 · eslint · unit · 번들) + integration(실제 VS Code). 첫 실행이 드러낸 것: 시험의 8.3 TEMP 비교(`d4002ff`, 시험만) · **제품 결함** — VS 2022 MSBuild 17이 `-getProperty` 답을 OEM 코드 페이지로 써서 영어 Windows에서 한글 경로가 `??`(`e400d8b`, `-getResultOutputFile` UTF-8 파일로). 실행 46659501459 모두 초록(unit 495 · 통합 110 + 1 pending · 멀티 4). 브랜치 `fix/group-hand-off` 원격 첫 push.
@@ -68,6 +69,7 @@
 
 | Task ID | 제목 | 담당 | 상태 | 마지막 갱신일 | 다음 액션 |
 |---------|------|------|------|---------------|-----------|
+| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | AI | Review | 2026-12-02 | 리뷰 요청 · 게시 판단(Human) |
 | TASK-079 | 그룹 실행 뒤 인계 | AI | Done | 2026-12-02 | v1.5.1 게시 완료 |
 | — | (TASK-074~078 Done — EV-029) | — | — | — | — |
 
@@ -81,8 +83,9 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
-2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop이 의도대로인지, 영어 Windows + VS 2022에서 비ASCII 경로 Run/Debug. 이월: 그룹 멤버 시작 직전 의존 재확인 · coreclr 표식 실측 · 폴더별 RelativePattern 스캔 · INT-002.
-3. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
+2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop이 의도대로인지, 영어 Windows + VS 2022에서 비ASCII 경로 Run/Debug. 이월: coreclr 표식 실측 · 폴더별 RelativePattern 스캔 · INT-002.
+3. **TASK-080 리뷰 · 게시 판단(Human)** — 코드 `52dd0e0`, 브랜치 `fix/group-dependency-recheck`(미push).
+4. 그 뒤 후보(Human 결정): INT-002(원격·크로스) · 폴더별 RelativePattern 스캔 · TC-11(WSL). (MS-018 · MS-014는 이미 Done)
 
 ---
 
@@ -105,7 +108,7 @@
 | TC-11 WSL | 기존 Known Issue, 수동 검증 대기 | D-23 |
 | .NET 솔루션 멤버 `$(SolutionDir)` 미정의 | ADR-026과 같은 원인(솔루션 밖 단독 빌드). 제보 없음. .NET은 `.sln` 미취급(MS-010) 결정 위라 별도 결정 필요 | #025 |
 | **그룹 실행 뒤 인계 (B R40-04~06)** | **TASK-079 #055 재리뷰 완료, 미게시** — R62 원 재현 해소, R64-01·02 조치 판단 대기. EV-030 | #052 · #054 · #055 |
-| 그룹 멤버 시작 직전 의존 재확인 | 층 준비 중 의존 서비스가 끝나면 멤버가 떴다가 해체됨(흔적 남음). 실제 Run/Debug 호출 직전에 직접 의존 재확인 — 멤버 시작 경로에 의존 정보 전달 필요. 그룹은 이미 실패 보고 · 해체. ADR-027 「재리뷰 #050 후속」 | #050 · #046 |
+| ~~그룹 멤버 시작 직전 의존 재확인~~ | **처리(#058, TASK-080, 미게시)** — 시작하는 모든 단계 직전에 직접 의존 재확인. ADR-027 「이월 처리 — 멤버 시작 직전 의존 재확인」 · EV-032 | #050 · #046 → #058 |
 | 임의 환경 변수 편집기(전 언어 공통) | VS 제보 제안 3의 나머지. 설정 페이지 공통 위젯. VS는 MSBuild 속성 입력(TASK-077)으로 같은 용도 해결 | #025 |
 
 

@@ -503,3 +503,11 @@
 - main FF `d0e3a91..4695c85` push · 태그 `v1.5.1` push · GitHub Release https://github.com/lim8603/dot-tools/releases/tag/v1.5.1 (VSIX 281,834 bytes) · `vsce publish --packagePath` DONE 00:26 KST.
 - Marketplace 갤러리 반영: `vsce show` 30초 간격 확인 — 00:34 KST에 1.5.1(게시 뒤 약 8분).
 - 미확인: 실사용(Human) — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로.
+
+## 그룹 멤버 시작 직전 의존 재확인 (EV-032, 세션 #058, 2026-12-02)
+
+- TASK-080 · ADR-027 「이월 처리 — 멤버 시작 직전 의존 재확인」. 코드 `52dd0e0`(브랜치 `fix/group-dependency-recheck`, 미게시 · 미리뷰).
+- 새 시험: 단위 2(`groupSequencer.test.ts` — 가는 길에 의존이 끝난 멤버는 시작하지 않고 그룹은 그 의존으로 실패 · 의존하지 않는 멤버의 끝에는 멈추지 않음), 통합 1(`stopDuringPrepare.test.ts` — 게이트 서비스 svc → 빌드 전 명령 1.5 s인 pre, pre1 도중 svc 종료).
+- **수정 전 대조(오케스트레이터만 되돌림): 통합 실패** — `prepareInvocation, validateAction, build, prepareRun, run`이 두 번(pre도 빌드 · 실행). 수정 후 통과: run · build 각 한 번(svc만), `pre2` 없음, 오류 알림 한 번(「"svc" was ready, then ended」).
+- 검증: tsc · eslint · `git diff --check` Pass, unit 497, 숨은 데스크톱 통합 단일 115 + 1 pending · 멀티 4(21:40~21:43 KST).
+- 미확인: 디버그 멤버 경로의 실측(같은 `goOn`을 거치지만 이번 시험은 Run 멤버), CI 실행(push 전).
