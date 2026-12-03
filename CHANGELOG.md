@@ -3,6 +3,29 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.5.2] - 2026-12-03
+
+### Fixed
+
+- **A run-group member could start after a service it depends on had ended while it was
+  preparing.** It went on to build and start its program, and was then torn down with the
+  group, leaving files or ports it had created. A member now checks what it depends on
+  before every step that starts something — its pre-build commands, the adapter's checks,
+  its build, its post-build, the program or the debugger — and starts nothing more once one
+  has ended; the group fails naming that service. A step already running is not cut short:
+  if it fails on its own, the member reports its own error.
+- **A run group waited out a member's readiness timeout after the service that member
+  depends on had ended, and then blamed the member.** The group now stops waiting as soon as
+  the service ends and names it. A group that fails this way also stops its own readiness
+  checks of members it skipped as already running, and leaves those programs running.
+
+### Known issues
+
+- A debugger whose configuration provider drops DevSwitcher's launch tag cannot be tracked:
+  while it runs the project is not held, and Stop or a run group cannot stop it. DevSwitcher
+  says so when it starts. The tag was measured to survive js-debug, CodeLLDB, debugpy, Delve,
+  cppvsdbg and coreclr.
+
 ## [1.5.1] - 2026-12-02
 
 ### Fixed
