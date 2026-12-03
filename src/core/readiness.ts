@@ -15,6 +15,40 @@ export interface AbortLike {
   readonly aborted: boolean;
 }
 
+/** A wait of one's own that also ends with `parent` — see {@link linkedAbort}. */
+export interface LinkedWait {
+  readonly signal: AbortSignal;
+  /** End this wait alone (the parent is not touched). */
+  abort(): void;
+  /** The wait is over: stop listening to the parent (R74-01). Idempotent. */
+  settle(): void;
+}
+
+/**
+ * A wait of a run group's own on one member (R72-01): it ends with the group's cancel
+ * (`parent`), or alone when the group tears the member down. It listens to the parent only
+ * while it lasts (R74-01): once settled or aborted, a group still starting — its signal alive
+ * for the whole start — keeps no listener per member that is already ready.
+ */
+export function linkedAbort(parent: AbortSignal): LinkedWait {
+  const controller = new AbortController();
+  const onParentAbort = (): void => controller.abort();
+  const settle = (): void => parent.removeEventListener('abort', onParentAbort);
+  if (parent.aborted) {
+    controller.abort();
+  } else {
+    parent.addEventListener('abort', onParentAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    abort: () => {
+      settle();
+      controller.abort();
+    },
+    settle,
+  };
+}
+
 export interface PollOptions {
   /** Overall budget from the first attempt until giving up. */
   timeoutMs: number;

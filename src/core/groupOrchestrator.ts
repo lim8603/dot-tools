@@ -3,7 +3,7 @@ import { BUILD_EVENT_TASK_TYPE, describeBuildEventFailure, runBuildEvents, type 
 import { launchDebugSession } from './debugLaunch';
 import { DevSwitcherError } from './errors';
 import type { Invocation } from './invocationGate';
-import { describeReadiness } from './readiness';
+import { describeReadiness, linkedAbort } from './readiness';
 import { waitForReadiness } from './readinessProbe';
 import { planGroupExecution, validateGroup } from './runGroupPlan';
 import { sequenceGroup, type MemberHandle } from './groupSequencer';
@@ -382,8 +382,10 @@ export class GroupOrchestrator {
         .then((result) => (result.started && !alive() ? { started: false } : result));
       const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
       const name = this.registry.project(projectId)?.name ?? projectId;
+      const ready = this.gateReadiness(prior, gate, name, wait.signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) });
+      void ready.then(wait.settle, wait.settle); // no listener on the group's cancel once over (R74-01)
       return {
-        ready: this.gateReadiness(prior, gate, name, wait.signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) }),
+        ready,
         stillReady: alive,
         onEnd: (listener) => owner.onIdle(listener), // R70-02
         terminate: () => wait.abort(), // the group's wait only, not the program (R72-01)
@@ -565,6 +567,7 @@ export class GroupOrchestrator {
       // debug session that cannot be told apart is not stopped, and its probe would go on.
       const wait = linkedAbort(signal);
       const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, wait.signal, report, live);
+      void gated.then(wait.settle, wait.settle); // no listener on the group's cancel once over (R74-01)
       // What another group that skips it waits for (R46-02) — this run's answer only (R48-03).
       const entry = { owner: own, ready: gated };
       this.readiness.set(projectId, entry);
@@ -760,18 +763,6 @@ export class GroupOrchestrator {
     const profile = this.store.getValue(project.id, 'profile');
     return this.store.getInvocation(project.id, typeof profile === 'string' ? profile : 'dev');
   }
-}
-
-/** A wait of the group's own on one member (R72-01): it ends with the group's cancel, or alone
- *  when the group tears the member down. */
-function linkedAbort(parent: AbortSignal): AbortController {
-  const controller = new AbortController();
-  if (parent.aborted) {
-    controller.abort();
-  } else {
-    parent.addEventListener('abort', () => controller.abort(), { once: true });
-  }
-  return controller;
 }
 
 /** `promise`, or not-started as soon as `signal` aborts — a cancelled group stops waiting

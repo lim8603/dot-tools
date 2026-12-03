@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import {
   DEFAULT_READINESS_INTERVAL_MS,
   describeReadiness,
+  linkedAbort,
   pollUntilReady,
   readinessProblems,
   type PollOptions,
@@ -127,4 +129,47 @@ describe('describeReadiness', () => {
   for (const [probe, expected] of cases) {
     it(`describes ${expected}`, () => assert.equal(describeReadiness(probe), expected));
   }
+});
+
+// R72-01 · R74-01: a run group's own wait on one member — ends with the group's cancel or alone,
+// and listens to the group's signal only while it lasts.
+describe('linkedAbort', () => {
+  const listeners = (signal: AbortSignal): number => getEventListeners(signal, 'abort').length;
+
+  it('ends with its parent', () => {
+    const parent = new AbortController();
+    const wait = linkedAbort(parent.signal);
+    parent.abort();
+    assert.equal(wait.signal.aborted, true);
+  });
+
+  it('ends alone without touching its parent, and lets go of it (R72-01)', () => {
+    const parent = new AbortController();
+    const wait = linkedAbort(parent.signal);
+    wait.abort();
+    assert.equal(wait.signal.aborted, true);
+    assert.equal(parent.signal.aborted, false);
+    assert.equal(listeners(parent.signal), 0);
+  });
+
+  it('keeps no listener on its parent once settled (R74-01)', () => {
+    const parent = new AbortController();
+    const waits = Array.from({ length: 12 }, () => linkedAbort(parent.signal));
+    assert.equal(listeners(parent.signal), 12, 'each wait listens while it lasts');
+    for (const wait of waits) {
+      wait.settle();
+      wait.settle(); // idempotent
+    }
+    assert.equal(listeners(parent.signal), 0);
+    parent.abort();
+    assert.ok(waits.every((wait) => !wait.signal.aborted), 'a settled wait is not ended by a later cancel');
+  });
+
+  it('starts ended under a parent already aborted', () => {
+    const parent = new AbortController();
+    parent.abort();
+    const wait = linkedAbort(parent.signal);
+    assert.equal(wait.signal.aborted, true);
+    assert.equal(listeners(parent.signal), 0);
+  });
 });
