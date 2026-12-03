@@ -368,20 +368,25 @@ export class GroupOrchestrator {
     // not ready, however late a probe of it succeeds. Its end also stops this group's own
     // probe of it at once, and a skipped program that ends after it answered ready, while
     // its layer still waits on a sibling, is not ready either (R50-03).
+    //
+    // The group's teardown leaves the program alone but ends the group's own wait on it
+    // (R72-01): a group that failed early — on a dependency that ended (R70-02) — must not go on
+    // probing a program it did not start until the probe's timeout.
     const running = this.taskRunner.invocations.current(projectId);
     if (running?.running === true) {
       const owner = running;
       const alive = (): boolean => this.taskRunner.invocations.current(projectId) === owner && owner.running;
+      const wait = linkedAbort(signal);
       const entry = this.readiness.get(projectId);
-      const prior = untilAborted(entry?.owner === owner ? entry.ready : Promise.resolve({ started: true }), signal)
+      const prior = untilAborted(entry?.owner === owner ? entry.ready : Promise.resolve({ started: true }), wait.signal)
         .then((result) => (result.started && !alive() ? { started: false } : result));
       const gate = group.members.find((m) => m.projectId === projectId)?.readiness;
       const name = this.registry.project(projectId)?.name ?? projectId;
       return {
-        ready: this.gateReadiness(prior, gate, name, signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) }),
+        ready: this.gateReadiness(prior, gate, name, wait.signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) }),
         stillReady: alive,
         onEnd: (listener) => owner.onIdle(listener), // R70-02
-        terminate: () => {},
+        terminate: () => wait.abort(), // the group's wait only, not the program (R72-01)
       };
     }
     // One action per project, shared with the single-project commands through the TaskRunner
@@ -556,7 +561,10 @@ export class GroupOrchestrator {
         startedTask.untracked === true
           ? undefined
           : { alive: () => startedTask.isRunning(), onEnd: (listener: () => void) => own.onIdle(listener) };
-      const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, signal, report, live);
+      // The teardown ends this wait too (R72-01): the program's end stops it already, but a
+      // debug session that cannot be told apart is not stopped, and its probe would go on.
+      const wait = linkedAbort(signal);
+      const gated = this.gateReadiness(startedTask.ready, member?.readiness, project.name, wait.signal, report, live);
       // What another group that skips it waits for (R46-02) — this run's answer only (R48-03).
       const entry = { owner: own, ready: gated };
       this.readiness.set(projectId, entry);
@@ -594,7 +602,10 @@ export class GroupOrchestrator {
         stillReady: member?.readiness !== undefined && live !== undefined ? live.alive : undefined,
         // Its end, for a layer still waiting on its dependents' probes (R70-02).
         onEnd: member?.readiness !== undefined && live !== undefined ? live.onEnd : undefined,
-        terminate: () => handle.terminate(),
+        terminate: () => {
+          wait.abort();
+          handle.terminate();
+        },
       };
     } catch (error) {
       // A member the user stopped (Stop on the active project) is reported by runGroup as a
@@ -749,6 +760,18 @@ export class GroupOrchestrator {
     const profile = this.store.getValue(project.id, 'profile');
     return this.store.getInvocation(project.id, typeof profile === 'string' ? profile : 'dev');
   }
+}
+
+/** A wait of the group's own on one member (R72-01): it ends with the group's cancel, or alone
+ *  when the group tears the member down. */
+function linkedAbort(parent: AbortSignal): AbortController {
+  const controller = new AbortController();
+  if (parent.aborted) {
+    controller.abort();
+  } else {
+    parent.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+  return controller;
 }
 
 /** `promise`, or not-started as soon as `signal` aborts — a cancelled group stops waiting

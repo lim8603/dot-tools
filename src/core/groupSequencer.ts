@@ -26,7 +26,9 @@ export interface MemberHandle {
    *  it depends on ends (R70-02), rather than at a probe's timeout. Returns the way to stop
    *  listening. Absent: the end is seen only when `stillReady` is next asked. */
   onEnd?(listener: () => void): () => void;
-  /** Stop the member (used to tear down already-started members on abort). */
+  /** Stop the member (used to tear down already-started members on abort) — and the group's own
+   *  wait on it. A member the group skipped (already running) is not stopped: only that wait
+   *  ends (R72-01). */
   terminate(): void;
 }
 

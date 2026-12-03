@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as http from 'node:http';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1546,6 +1547,68 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       restore();
       await store.deleteGroup(group.id);
       server.close();
+      await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(pre.id) === undefined);
+    }
+  });
+
+  // R72-01 (#061): "pre" runs on its own; the group skips it and probes its HTTP gate (503, never
+  // ready). svc, which pre depends on, ends: the group fails on svc at once (R70-02) — and its
+  // probe of pre went on until the timeout, with a listener on pre's run. The teardown now ends
+  // the group's own wait, and leaves pre running.
+  it('R72-01: a group that fails early stops probing a program it skipped, and leaves it running', async () => {
+    arm(undefined);
+    runMs = 20000;
+    rmSync(events, { force: true });
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    let requests = 0;
+    const gateServer = http.createServer((_request, response) => {
+      requests++;
+      response.writeHead(503).end();
+    });
+    await new Promise<void>((resolve) => gateServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(gateServer.address() as net.AddressInfo).port}/`;
+    const group: RunGroup = {
+      id: 'group:r72-01',
+      name: 'r72-01',
+      members: [
+        { projectId: project.id, dependsOn: [], readiness: { kind: 'port', port, timeoutMs: 5000 } },
+        { projectId: pre.id, dependsOn: [project.id], readiness: { kind: 'http', url, timeoutMs: 15000 } },
+      ],
+    };
+    await store.saveGroup(group);
+    const { errors, restore } = catchErrors();
+    const runner = new TaskRunner();
+    const single = orchestrator(runner);
+    try {
+      await store.setActiveProject(pre.id);
+      void single.run(); // pre runs on its own
+      await until(() => runner.invocations.current(pre.id)?.running === true);
+      const run = new GroupOrchestrator(registry, store, runner).runGroup(group.id);
+      await until(() => requests > 0); // svc is up; the group probes the skipped pre
+      for (const execution of vscode.tasks.taskExecutions) {
+        const def = execution.task.definition as { what?: string; member?: string };
+        if (def.what === 'run' && def.member === project.id) {
+          execution.terminate(); // svc ends
+        }
+      }
+      await run;
+      assert.match(errors.find((message) => message.includes('aborted')) ?? '', /"svc" was ready, then ended/, errors.join(' | '));
+      await new Promise((r) => setTimeout(r, 300)); // a request on its way when the wait ended
+      const atEnd = requests;
+      await new Promise((r) => setTimeout(r, 1500)); // the probe would have asked again by now
+      assert.equal(requests, atEnd, 'the group stopped probing pre');
+      const owner = runner.invocations.current(pre.id) as unknown as { running: boolean; idleListeners: Set<unknown> };
+      assert.equal(owner?.running, true, 'pre, started on its own, still runs');
+      assert.equal(owner.idleListeners.size, 0, "no listener left on pre's run");
+    } finally {
+      restore();
+      await single.stop();
+      await store.setActiveProject(project.id);
+      await store.deleteGroup(group.id);
+      server.close();
+      gateServer.close();
       await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(pre.id) === undefined);
     }
   });
