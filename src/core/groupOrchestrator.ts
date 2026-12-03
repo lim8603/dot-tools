@@ -380,6 +380,7 @@ export class GroupOrchestrator {
       return {
         ready: this.gateReadiness(prior, gate, name, signal, report, { alive, onEnd: (listener) => owner.onIdle(listener) }),
         stillReady: alive,
+        onEnd: (listener) => owner.onIdle(listener), // R70-02
         terminate: () => {},
       };
     }
@@ -421,18 +422,26 @@ export class GroupOrchestrator {
       // A Stop on the project counts the same as the group's cancel (R38-03). A member whose
       // dependency ended meanwhile starts nothing more either (R58-01 follow-up): the group
       // fails on that dependency, so the member says nothing of its own.
+      //
+      // A step that failed on its own fails the member with its own error, though a dependency
+      // ended while it ran (R70-01): the dependency's end stops nothing that runs, so the
+      // failure is the member's. Only a cancel or a Stop — which does end the running step —
+      // turns a failure into "cancelled".
       const cancelled = (): boolean => signal.aborted || own.stopped;
-      const goOn = (): void => {
+      const stopIfCancelled = (): void => {
         if (cancelled()) {
           throw new DevSwitcherError('GROUP_CANCELLED', `${project.name}: run group start cancelled.`);
         }
+      };
+      const goOn = (): void => {
+        stopIfCancelled();
         if (!dependenciesUp()) {
           throw new DevSwitcherError(DEPENDENCY_ENDED, `${project.name}: a member it depends on ended before it started.`);
         }
       };
       const halted = (): boolean => cancelled() || !dependenciesUp(); // between build-event commands
       // A build-event phase that did not succeed: halted (between its commands, R38-02), or a
-      // command that failed.
+      // command that failed — its own failure unless the cancel ended it (R70-01).
       const phaseFailed = (phase: 'pre' | 'post', result: Exclude<BuildEventsResult, { ok: true }>): never => {
         if (result.cancelled === true) {
           goOn(); // says why: the cancel, or the dependency that ended
@@ -445,6 +454,9 @@ export class GroupOrchestrator {
       goOn();
       // Two-stage adapters (CMake) configure with the overlay first (§7.4 / ADR-014).
       await adapter.prepareInvocation?.(project, selection, config);
+      // The check may configure again (CMake, when its cache was dropped meanwhile): not for a
+      // member already cancelled or whose dependency ended while it prepared (R70-03).
+      goOn();
       // Adapter veto (ADR-019) — e.g. a CMake library target can be built but never
       // run/debugged; failing fast here names the member instead of a dead run task.
       const blocked = await adapter.validateAction?.(launchDebug ? 'debug' : 'run', project, selection, config);
@@ -454,7 +466,7 @@ export class GroupOrchestrator {
       goOn();
       // Pre-build commands run first, as for an individual Run/Debug (R-5) — a member
       // whose code generation lives there would otherwise start stale.
-      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre', halted);
+      const pre = await runBuildEvents(this.taskRunner, project, config.preBuild, 'pre', halted, cancelled);
       if (!pre.ok) {
         phaseFailed('pre', pre);
       }
@@ -468,19 +480,20 @@ export class GroupOrchestrator {
       if (needsBuild) {
         goOn();
         const build = await this.taskRunner.run(adapter.createBuildTask(project, selection, config), projectId);
-        goOn(); // a build stopped by the cancel reports as cancelled, not failed
+        stopIfCancelled(); // a build stopped by the cancel reports as cancelled, not failed
         if (!build.succeeded) {
           throw new DevSwitcherError(
             'GROUP_MEMBER_BUILD_FAILED',
             `build failed for ${project.name} (exit ${build.exitCode ?? 'unknown'}).`,
           );
         }
+        goOn(); // built — but nothing more starts once a dependency has ended
       }
 
       // A debug member's post-build follows its build, before the debugger starts.
       if (launchDebug && needsBuild) {
         goOn();
-        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', halted);
+        const post = await runBuildEvents(this.taskRunner, project, config.postBuild, 'post', halted, cancelled);
         if (!post.ok) {
           phaseFailed('post', post);
         }
@@ -579,6 +592,8 @@ export class GroupOrchestrator {
         // sibling was still coming up is not ready when its layer is judged (R50-03). A member
         // without a gate may be one-shot — its spawn stays its readiness (ADR-015).
         stillReady: member?.readiness !== undefined && live !== undefined ? live.alive : undefined,
+        // Its end, for a layer still waiting on its dependents' probes (R70-02).
+        onEnd: member?.readiness !== undefined && live !== undefined ? live.onEnd : undefined,
         terminate: () => handle.terminate(),
       };
     } catch (error) {

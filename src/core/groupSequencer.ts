@@ -21,6 +21,11 @@ export interface MemberHandle {
    *  coming up is not ready for it (R50-03 · R52-02 · R54-02 · R56-01). Absent: its readiness holds once given (a member without a gate may be one-shot
    *  — ADR-015's spawn readiness). */
   stillReady?(): boolean;
+  /** Call `listener` once the member has ended (at once if it already has) — given with
+   *  `stillReady`, so a layer waiting on its readiness probes stops waiting the moment a member
+   *  it depends on ends (R70-02), rather than at a probe's timeout. Returns the way to stop
+   *  listening. Absent: the end is seen only when `stillReady` is next asked. */
+  onEnd?(listener: () => void): () => void;
   /** Stop the member (used to tear down already-started members on abort). */
   terminate(): void;
 }
@@ -59,6 +64,8 @@ export interface SequenceOutcome {
  * member a member of that layer depends on must still be ready (`stillReady`) — it may have
  * ended while a later layer came up (R50-03 · R52-02), or while this one did. A member nothing about to start depends on is not asked: a branch of the
  * group that does not need it goes on. Without `dependencies`, every earlier member counts.
+ * While the layer waits on its readiness, a member it depends on that ends (`onEnd`) stops the
+ * wait at once and is the cause, as is one found ended when a probe of the layer failed (R70-02).
  *
  * Each member is also handed `dependenciesUp` (R58-01 follow-up): whether what it depends on
  * is still ready right now. The member asks it before every step that starts something — its
@@ -149,8 +156,18 @@ export async function sequenceGroup(
       return { started, aborted: true, failed: failedStart.projectId };
     }
 
-    // Advance only when the whole layer is ready.
-    const readiness = await Promise.all(startedLayer.map((entry) => entry.handle!.ready));
+    // Advance only when the whole layer is ready. A member this layer depends on that ends
+    // meanwhile is the cause, not a dependent that then fails its readiness probe (R70-02): the
+    // wait stops as soon as it ends, and a probe that failed with it ended names it too.
+    const layerReady = Promise.all(startedLayer.map((entry) => entry.handle!.ready));
+    let readiness = await untilEnded(layerReady, [...needed].map((id) => ready.get(id)));
+    if (readiness === undefined || readiness.some((result) => !result.started)) {
+      const lostOnTheWay = lost();
+      if (lostOnTheWay) {
+        return lostOnTheWay;
+      }
+      readiness ??= await layerReady;
+    }
     for (let i = 0; i < readiness.length; i++) {
       if (!readiness[i].started) {
         teardown();
@@ -173,4 +190,34 @@ export async function sequenceGroup(
     return { started, aborted: true };
   }
   return { started, aborted: false };
+}
+
+/** `promise`'s result, or undefined as soon as one of `members` ends (`onEnd` fires and it is
+ *  no longer `stillReady`) — R70-02. Stops listening either way. */
+async function untilEnded<T>(promise: Promise<T>, members: (MemberHandle | undefined)[]): Promise<T | undefined> {
+  const watched = members.filter((member): member is MemberHandle => member?.onEnd !== undefined && member.stillReady !== undefined);
+  if (watched.length === 0) {
+    return promise;
+  }
+  const stops: (() => void)[] = [];
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        for (const member of watched) {
+          stops.push(
+            member.onEnd!(() => {
+              if (member.stillReady!() === false) {
+                resolve(undefined);
+              }
+            }),
+          );
+        }
+      }),
+    ]);
+  } finally {
+    for (const stop of stops) {
+      stop();
+    }
+  }
 }

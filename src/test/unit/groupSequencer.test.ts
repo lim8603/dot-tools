@@ -306,6 +306,85 @@ describe('sequenceGroup', () => {
     assert.ok(events.includes('term:a'), `what did start is torn down: ${events.join(', ')}`);
   });
 
+  // R70-02: a dependent's readiness probe was waited out to its timeout after the service it
+  // depends on had ended, and the dependent was named as the cause. The end now stops the wait
+  // at once and names the service.
+  it('R70-02: a dependency that ends while its dependent is probed stops the wait and is the cause', async () => {
+    const events: string[] = [];
+    let aAlive = true;
+    const aEnd = new Set<() => void>();
+    const startMember = async (projectId: string): Promise<MemberHandle> => {
+      events.push(`start:${projectId}`);
+      return projectId === 'a'
+        ? {
+            ready: Promise.resolve({ started: true }),
+            stillReady: () => aAlive,
+            onEnd: (listener) => {
+              aEnd.add(listener);
+              return () => aEnd.delete(listener);
+            },
+            terminate: () => events.push('term:a'),
+          }
+        : { ready: new Promise(() => {}), terminate: () => events.push(`term:${projectId}`) }; // b's probe never passes
+    };
+    const dependencies = new Map<string, string[]>([
+      ['a', []],
+      ['b', ['a']],
+    ]);
+    const run = sequenceGroup([['a'], ['b']], startMember, undefined, dependencies);
+    await settle();
+    assert.ok(events.includes('start:b'), 'b started and is being probed');
+    assert.equal(aEnd.size, 1, 'the wait listens for a');
+    aAlive = false;
+    for (const listener of [...aEnd]) {
+      listener();
+    }
+    assert.deepEqual(await run, { started: [], aborted: true, failed: 'a', ended: true });
+    assert.ok(events.includes('term:b') && events.includes('term:a'), `torn down: ${events.join(', ')}`);
+    assert.equal(aEnd.size, 0, 'stopped listening');
+  });
+
+  // R70-02: without an end notice, a probe that fails with the dependency already ended still
+  // names the dependency, not the dependent.
+  it('R70-02: a dependent that fails its probe after its dependency ended names the dependency', async () => {
+    let aAlive = true;
+    let failB!: () => void;
+    const startMember = async (projectId: string): Promise<MemberHandle> =>
+      projectId === 'a'
+        ? { ready: Promise.resolve({ started: true }), stillReady: () => aAlive, terminate: () => {} }
+        : { ready: new Promise((resolve) => (failB = () => resolve({ started: false }))), terminate: () => {} };
+    const dependencies = new Map<string, string[]>([
+      ['a', []],
+      ['b', ['a']],
+    ]);
+    const run = sequenceGroup([['a'], ['b']], startMember, undefined, dependencies);
+    await settle();
+    aAlive = false;
+    failB(); // b's probe times out
+    assert.deepEqual(await run, { started: [], aborted: true, failed: 'a', ended: true });
+  });
+
+  // R70-02: a dependent that fails its probe while its dependency is still up is the cause, as
+  // before; the wait's listener is let go once the layer is judged.
+  it('R70-02: a dependent that fails its probe with its dependency up is still the cause', async () => {
+    const listening = new Set<() => void>();
+    const startMember = async (projectId: string): Promise<MemberHandle> =>
+      projectId === 'a'
+        ? {
+            ready: Promise.resolve({ started: true }),
+            stillReady: () => true,
+            onEnd: (listener) => {
+              listening.add(listener);
+              return () => listening.delete(listener);
+            },
+            terminate: () => {},
+          }
+        : { ready: Promise.resolve({ started: false }), terminate: () => {} };
+    const outcome = await sequenceGroup([['a'], ['b']], startMember, undefined, new Map<string, string[]>([['a', []], ['b', ['a']]]));
+    assert.deepEqual(outcome, { started: ['a'], aborted: true, failed: 'b' });
+    assert.equal(listening.size, 0, 'stopped listening');
+  });
+
   // R54-02's scope holds on the way too: a member asks only about what it depends on.
   it('R58-01 follow-up: a member does not stop for an ended member it does not depend on', async () => {
     const asked: Record<string, boolean> = {};

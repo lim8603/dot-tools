@@ -48,6 +48,10 @@ export type BuildEventsResult =
  * the flow's build step succeeded (Run: after the program exits successfully).
  * `cancelled` is checked before every command, so a Stop or a group cancel that lands as
  * one command finishes starts no further one (R38-02).
+ * `endedIt` says whether a command that failed was ended by that Stop (default: `cancelled`).
+ * A halt that does not end the running command — a group member's dependency that ended
+ * (R70-01) — stops the next command but leaves a failure the command had of its own reported
+ * as that failure.
  */
 export async function runBuildEvents(
   taskRunner: TaskRunner,
@@ -55,6 +59,7 @@ export async function runBuildEvents(
   commands: string[] | undefined,
   phase: BuildEventPhase,
   cancelled: () => boolean = () => false,
+  endedIt: () => boolean = cancelled,
 ): Promise<BuildEventsResult> {
   for (const commandLine of commands ?? []) {
     if (cancelled()) {
@@ -62,7 +67,7 @@ export async function runBuildEvents(
     }
     const result = await taskRunner.run(createBuildEventTask(project, commandLine, phase), project.id);
     if (!result.succeeded) {
-      return cancelled() ? { ok: false, cancelled: true } : { ok: false, commandLine, exitCode: result.exitCode };
+      return endedIt() ? { ok: false, cancelled: true } : { ok: false, commandLine, exitCode: result.exitCode };
     }
   }
   // A cancel that landed as the last command finished is still a cancel: what follows the

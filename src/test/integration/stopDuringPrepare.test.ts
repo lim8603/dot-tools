@@ -53,6 +53,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     });
   };
   let buildMs = 0; // how long a build task runs (R40-02)
+  let buildExit = 0; // what a build task exits with (R70-01)
   let runMs = 0; // how long a run task runs (R40-04)
   let debugMs = 0; // how long the debuggee runs (R40-05)
   const debugMsFor = new Map<string, number>(); // per project (R44-01)
@@ -64,6 +65,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     gate = { open: () => {}, waiting: false };
     rmSync(marker, { force: true });
     buildMs = 0;
+    buildExit = 0;
     runMs = 0;
     taskType = 'devswitcher-test';
     debugMs = 0;
@@ -81,6 +83,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
   let postBuild: string[];
   let preBuild: string[];
   let events: string; // what the pre-build commands wrote
+  let say: string; // node say.js <word> [ms] [exit code] — appends <word> to `events`
   const said = (): string[] => (existsSync(events) ? readFileSync(events, 'utf8').split('\n').filter(Boolean) : []);
   let marker: string; // the debuggee writes it: a debugger that started
   let debuggee: string;
@@ -95,10 +98,10 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
 `);
     // R38-02: two pre-build commands; the first announces itself, then takes a while.
     events = join(dir, 'events.log');
-    const say = join(dir, 'say.js');
+    say = join(dir, 'say.js');
     writeFileSync(
       say,
-      `require('fs').appendFileSync(${JSON.stringify(events)}, process.argv[2] + '\\n'); setTimeout(() => {}, Number(process.argv[3] || 0));\n`,
+      `require('fs').appendFileSync(${JSON.stringify(events)}, process.argv[2] + '\\n'); setTimeout(() => process.exit(Number(process.argv[4] || 0)), Number(process.argv[3] || 0));\n`,
     );
     const folder = vscode.workspace.workspaceFolders![0];
     project = { id: 'fake:svc', name: 'svc', adapterId: 'fake', manifestPath: join(folder.uri.fsPath, 'Cargo.toml'), workspaceFolder: folder };
@@ -106,17 +109,18 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
     preBuild = [`node "${say}" pre1 1500`, `node "${say}" pre2`];
     post = { ...project, id: 'fake:post', name: 'post' };
     postBuild = [`node "${say}" post1 1500`];
-    const task = (what: string): vscode.Task => {
+    const task = (what: string, of: ProjectInfo = project): vscode.Task => {
       calls.push(what);
       return new vscode.Task(
-        { type: taskType, what, projectId: project.id },
+        // `member` tells the projects' tasks apart (R70-02); `projectId` stays the one project.
+        { type: taskType, what, projectId: project.id, member: of.id },
         folder,
-        `svc ${what}`,
+        `${of.name} ${what}`,
         'test',
         // A build can be made to take a while (R40-02). The task type is not a DevSwitcher
         // one (unless a test sets `taskType`), so Stop's scan of the running tasks leaves it
         // alone; the TaskRunner's own stop still reaches it (R62-01).
-        new vscode.ProcessExecution('node', ['-e', `setTimeout(() => {}, ${what === 'build' ? buildMs : runMs})`]),
+        new vscode.ProcessExecution('node', ['-e', `setTimeout(() => process.exit(${what === 'build' ? buildExit : 0}), ${what === 'build' ? buildMs : runMs})`]),
       );
     };
     const fake: LanguageAdapter = {
@@ -139,7 +143,7 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       },
       prepareRun: () => step('prepareRun'),
       createBuildTask: () => task('build'),
-      createRunTask: () => task('run'),
+      createRunTask: (p) => task('run', p),
       createDebugConfig: async (p) => {
         await step('createDebugConfig');
         // VS Code's built-in js-debug: a debugger that starts runs the debuggee, which
@@ -1396,6 +1400,150 @@ describe('Stop and cancel between the steps of an invocation (R34-03 · R36-04 �
       assert.equal(errors.length, 1, `said once, not again by the member: ${errors.join(' | ')}`);
     } finally {
       window.showErrorMessage = original;
+      await store.deleteGroup(group.id);
+      server.close();
+      await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(pre.id) === undefined);
+    }
+  });
+
+  // ─── R70 (#059): what the member's own steps say, and the gaps around them ───
+
+  type StartMember8 = (
+    id: string,
+    g: RunGroup,
+    tracked: unknown[],
+    signal: AbortSignal,
+    report: (m: string) => void,
+    stoppedMembers: Set<string> | undefined,
+    untrackedMembers: Set<string> | undefined,
+    dependenciesUp: () => boolean,
+  ) => Promise<unknown>;
+  const memberWithDependency = (runner: TaskRunner): StartMember8 => {
+    const groups = new GroupOrchestrator(registry, store, runner);
+    return (groups as unknown as { startMember: StartMember8 }).startMember.bind(groups);
+  };
+  const catchErrors = (): { errors: string[]; restore: () => void } => {
+    const window = vscode.window as unknown as { showErrorMessage: (message: string) => Thenable<unknown> };
+    const original = window.showErrorMessage;
+    const errors: string[] = [];
+    window.showErrorMessage = (message: string) => {
+      errors.push(message);
+      return Promise.resolve(undefined);
+    };
+    return { errors, restore: () => (window.showErrorMessage = original) };
+  };
+
+  // R70-01: the member's build failed on its own (exit 23) while its dependency ended. The
+  // dependency's end was reported instead, and the build's failure was lost.
+  it('R70-01: a member whose own build fails while its dependency ends reports the build failure', async () => {
+    arm(undefined);
+    buildMs = 1500;
+    buildExit = 23;
+    let up = true;
+    const { errors, restore } = catchErrors();
+    const runner = new TaskRunner();
+    try {
+      const start = memberWithDependency(runner)(project.id, groupOf(project), [], new AbortController().signal, () => {}, undefined, undefined, () => up);
+      await until(() => calls.includes('build'));
+      up = false; // the dependency ends while the build runs
+      await assert.rejects(start, /build failed for svc \(exit 23\)/);
+      assert.ok(!calls.includes('run'), `calls: ${calls.join(', ')}`);
+      assert.ok(errors.some((message) => /build failed for svc \(exit 23\)/.test(message)), `the member said why: ${errors.join(' | ')}`);
+    } finally {
+      restore();
+      await until(() => runner.invocations.current(project.id) === undefined);
+    }
+  });
+
+  // R70-01: the same for a build-event command — its failure, command and all, is reported;
+  // the next command does not run.
+  it('R70-01: a member whose own pre-build command fails while its dependency ends reports that command', async () => {
+    arm(undefined);
+    rmSync(events, { force: true });
+    await store.setInvocation(pre.id, 'dev', { preBuild: [`node "${say}" fail1 1500 41`, `node "${say}" pre2`] });
+    let up = true;
+    const { errors, restore } = catchErrors();
+    const runner = new TaskRunner();
+    try {
+      const start = memberWithDependency(runner)(pre.id, groupOf(pre), [], new AbortController().signal, () => {}, undefined, undefined, () => up);
+      await until(() => said().includes('fail1'));
+      up = false; // the dependency ends while the failing command runs
+      await assert.rejects(start, /pre-build command failed \(exit [^)]+\): .*fail1/);
+      assert.deepEqual(said(), ['fail1'], 'no further command');
+      assert.deepEqual(started(), [], `calls: ${calls.join(', ')}`);
+      assert.ok(errors.some((message) => /pre-build command failed .*fail1/.test(message)), `the member said why: ${errors.join(' | ')}`);
+    } finally {
+      restore();
+      await store.setInvocation(pre.id, 'dev', { preBuild });
+      await until(() => runner.invocations.current(pre.id) === undefined);
+    }
+  });
+
+  // R70-03: between the preparation and the adapter's check nothing asked; a CMake check whose
+  // cache was dropped meanwhile configured again after the dependency had ended.
+  it('R70-03: a member whose dependency ends while it prepares does not go on to the adapter check', async () => {
+    arm('prepareInvocation');
+    let up = true;
+    const { errors, restore } = catchErrors();
+    const runner = new TaskRunner();
+    try {
+      const start = memberWithDependency(runner)(project.id, groupOf(project), [], new AbortController().signal, () => {}, undefined, undefined, () => up);
+      await until(() => gate.waiting);
+      up = false;
+      gate.open();
+      await assert.rejects(start, /a member it depends on ended/);
+      assert.deepEqual(calls, ['prepareInvocation'], 'no check, build or run');
+      assert.deepEqual(errors, [], 'the group names the dependency; the member says nothing of its own');
+    } finally {
+      restore();
+      await until(() => runner.invocations.current(project.id) === undefined);
+    }
+  });
+
+  // R70-02: the service ended while its dependent's readiness probe waited on a port that never
+  // opens. The group waited out the probe's timeout and named the dependent. It now stops at
+  // the service's end and names the service.
+  it('R70-02: a dependency that ends while its dependent is probed is reported at once, by name', async () => {
+    arm(undefined);
+    runMs = 20000;
+    rmSync(events, { force: true });
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    const closed = net.createServer(); // a port nothing listens on
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const closedPort = (closed.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const group: RunGroup = {
+      id: 'group:r70-02',
+      name: 'r70-02',
+      members: [
+        { projectId: project.id, dependsOn: [], readiness: { kind: 'port', port, timeoutMs: 5000 } },
+        { projectId: pre.id, dependsOn: [project.id], readiness: { kind: 'port', port: closedPort, timeoutMs: 15000 } },
+      ],
+    };
+    await store.saveGroup(group);
+    const { errors, restore } = catchErrors();
+    const runner = new TaskRunner();
+    try {
+      const run = new GroupOrchestrator(registry, store, runner).runGroup(group.id);
+      await until(() => calls.filter((c) => c === 'run').length === 2);
+      await new Promise((r) => setTimeout(r, 500)); // "pre" is spawned and being probed
+      const ended = Date.now();
+      for (const execution of vscode.tasks.taskExecutions) {
+        const def = execution.task.definition as { what?: string; member?: string };
+        if (def.what === 'run' && def.member === project.id) {
+          execution.terminate(); // the service ends
+        }
+      }
+      await run;
+      assert.ok(Date.now() - ended < 5000, `stopped at the service's end, not the probe's 15 s timeout (${Date.now() - ended} ms)`);
+      const result = errors.find((message) => message.includes('aborted'));
+      assert.ok(result, `the group reported its abort: ${errors.join(' | ')}`);
+      assert.match(result, /"svc" was ready, then ended/, 'names the dependency that ended');
+      assert.equal(errors.length, 1, `said once: ${errors.join(' | ')}`);
+    } finally {
+      restore();
       await store.deleteGroup(group.id);
       server.close();
       await until(() => runner.invocations.current(project.id) === undefined && runner.invocations.current(pre.id) === undefined);
