@@ -20,7 +20,7 @@
 
 | Task ID | 제목 | 관련 Milestone | 상태 | 진행률 | 블로커 |
 |---------|------|----------------|------|--------|--------|
-| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Review | #061 재리뷰 완료 · R70-01~03 해소 확인 | R72-01 조치 판단 |
+| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Review | R72-01 처리 `e7bb70b`(#060) | 재리뷰(R74) |
 | TASK-079 | 그룹 실행 뒤 인계 | — | Done | v1.5.1 게시 완료 | Human 실사용 확인 |
 | TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | MS-024 | Done | 게시 완료 | Human 회사 레포 확인 |
 
@@ -56,7 +56,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
 2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로. 이월은 project_state 이월 백로그.
-3. **TASK-080 #061 R72-01 조치 판단** — `fix/group-dependency-recheck`. 그룹 시작 실패 이후 건너뛴 멤버의 프로브를 정리하는 경로를 재검증한 뒤 통과를 판단한다. `session_2026-12-03_061.md` · EV-032. TASK-081 Done(EV-033), TASK-082 v1.5.2 배포 대기.
+3. **TASK-080 재리뷰(R74) 회신 처리** — R72-01 처리 `e7bb70b`(#060). 통과면 `fix/group-dependency-recheck`를 main에 FF → 브랜치 삭제 → main 체크아웃(Master #060 지시). `session_2026-12-03_061.md` · EV-032. TASK-081 Done(EV-033), TASK-082 v1.5.2 배포 대기.
 4. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---
