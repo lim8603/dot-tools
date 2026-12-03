@@ -20,7 +20,7 @@
 
 | Task ID | 제목 | 관련 Milestone | 상태 | 진행률 | 블로커 |
 |---------|------|----------------|------|--------|--------|
-| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Review | #062 기능 재리뷰 통과 · R72-01 해소 | main 반영 대기 |
+| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Done | #062 통과 · R74-01 처리 · main 반영 | — |
 | TASK-079 | 그룹 실행 뒤 인계 | — | Done | v1.5.1 게시 완료 | Human 실사용 확인 |
 | TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | MS-024 | Done | 게시 완료 | Human 회사 레포 확인 |
 
@@ -57,7 +57,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
 2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로. 이월은 project_state 이월 백로그.
-3. **TASK-080 #062 기능 재리뷰 통과** — `fix/group-dependency-recheck`의 main FF · 브랜치 삭제 · main 체크아웃은 개발 세션에서 진행한다. R74-01(낮음)은 후속 검토. `session_2026-12-03_062.md` · EV-032. TASK-081 Done(EV-033), TASK-082 v1.5.2 배포 대기.
+3. **TASK-082 v1.5.2 배포** — TASK-080 Done(main 반영 #060, 로컬 main · 미push) · TASK-081 Done(EV-033). CHANGELOG(coreclr 미실측 문구 제거 · 그룹 의존 재확인) · 버전 · VSIX · CI(push) · 게시는 Master 지시 시.
 4. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---
