@@ -16,10 +16,10 @@
 | 팀 규모 | 1인 |
 | 협업 모드 | Active(Task 할당 완료) |
 | 협업 실행 모드 | solo |
-| 현재 Phase | **Evolve** — v1.5.1 Marketplace·GitHub Release 게시 완료(2026-12-02, #052) |
+| 현재 Phase | **Evolve** — v1.5.2 Marketplace·GitHub Release 게시 완료(2026-12-03, #060) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
-| 활성 Milestone | **MS-025** v1.5.2(v1.5.1 알려진 문제 해소, In Progress) → **MS-026** v1.6.0(이월 개선 묶음, Planned). MS-024 Done(v1.5.0) |
-| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done(#062 통과 · R74-01 처리 · main 반영 #060, 로컬 main · 미push). 다음 TASK-082 v1.5.2. TASK-079 Done(v1.5.1) |
+| 활성 Milestone | **MS-026** v1.6.0(이월 개선 묶음, Planned). MS-025 Done(v1.5.2) · MS-024 Done(v1.5.0) |
+| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done. TASK-082 Done(v1.5.2 게시, #060). 다음 MS-026 TASK-083~087(Planned) |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
@@ -27,7 +27,7 @@
 | 마지막 갱신일 | 2026-12-03 |
 | 마지막 갱신자 | AI |
 | 참조 세션 로그 | session_2026-12-03_060.md(최신 작업) · session_2026-12-03_062.md(최신 리뷰) |
-| 최신 배포 | **v1.5.1 Marketplace·GitHub Release 완료**(2026-12-02): main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
+| 최신 배포 | **v1.5.2 Marketplace·GitHub Release 완료**(2026-12-03): main `331b565..6e9ba59` · 태그 `v1.5.2`(`6e9ba59`) · GitHub Release(`devswitcher-tools-1.5.2.vsix` 282,544 bytes) · Marketplace `vsce publish` DONE 20:27 · 갤러리 1.5.2 반영 20:33. 이전 v1.5.1(2026-12-02):  main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
 - `팀 구성`: `1인` / `확정팀` / `사전배분`
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #060 (2026-12-03, 배포): v1.5.2 게시 · MS-025 Done.** Master 「푸시하면 ci돌아가지? 그거 보고 배포하자」. main push → CI 초록 → 릴리즈 커밋 `6e9ba59` → CI 초록 → 태그 `v1.5.2`(`6e9ba59`) · GitHub Release(`devswitcher-tools-1.5.2.vsix` 282,544 bytes) · Marketplace `vsce publish` DONE 20:27 · 갤러리 1.5.2 반영 20:33. EV-032 아래 「MS-025 마감」.
 - **세션 #060 (2026-12-03, 마무리): TASK-080 Done · main 반영 · 브랜치 정리.** #062 낮음 R74-01(준비 완료 뒤 그룹 취소 신호 리스너 잔류)을 고쳐 `1be27fb`(R68 선례대로 재리뷰 없이). unit 504 · 통합 120 + 1 pending · 멀티 4. `fix/group-dependency-recheck`를 main에 FF · 삭제 · main 체크아웃. 병합된 옛 브랜치 로컬 4 · 원격 1 삭제. main은 로컬 전용(미push).
 - **세션 #062 (2026-12-03): TASK-080 R74 기능 재리뷰 통과.** R72-01 해소, 다른 그룹의 건너뛰기 대기와 실제 추적 불가 js-debug 확인. R74-01(낮음, 준비 완료 뒤 부모 abort 구독 잔류)은 후속 검토 항목. EV-032.
 - **세션 #060 (2026-12-03, 이어서): TASK-080 R72-01 처리 · 재리뷰 요청.** Master 「권고대로」. 그룹의 해체가 멤버마다 그룹 자신의 준비 기다림을 끝냄 — 건너뛴 프로그램은 그대로, 확인만 멈춤. 새 통합 시험 수정 전 실패(요청 1 → 4) → 후 통과. ADR-027 · EV-032. unit 500 · 통합 120 + 1 pending · 멀티 4. 코드 `e7bb70b`.
@@ -76,7 +77,8 @@
 
 | Task ID | 제목 | 담당 | 상태 | 마지막 갱신일 | 다음 액션 |
 |---------|------|------|------|---------------|-----------|
-| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | AI | Done | 2026-12-03 | main 반영(#060) · 다음 TASK-082 v1.5.2 |
+| TASK-082 | 통합 검증 + 문서 + v1.5.2 배포 | AI | Done | 2026-12-03 | v1.5.2 게시 완료 |
+| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | AI | Done | 2026-12-03 | v1.5.2에 포함 |
 | TASK-079 | 그룹 실행 뒤 인계 | AI | Done | 2026-12-02 | v1.5.1 게시 완료 |
 | — | (TASK-074~078 Done — EV-029) | — | — | — | — |
 
@@ -90,8 +92,8 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
-2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop이 의도대로인지, 영어 Windows + VS 2022에서 비ASCII 경로 Run/Debug. 이월 항목은 MS-025 · MS-026으로 등록(#058).
-3. **MS-025(v1.5.2)** — ~~TASK-080~~(Done, main 반영 #060, EV-032) · ~~TASK-081 coreclr 실측~~(Done, EV-033) · **TASK-082 배포**(main push · CI 포함, Master 지시 시). 그 뒤 **MS-026(v1.6.0)** TASK-083~087.
+2. **v1.5.1 · v1.5.2 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로, 그룹 멤버의 의존 재확인(의존이 끝나면 더 시작하지 않고 그 의존을 지목).
+3. **MS-026(v1.6.0)** — TASK-083 폴더별 RelativePattern 스캔 · TASK-084 임의 환경 변수 편집기 · TASK-085 .NET 솔루션 멤버 `$(SolutionDir)`(착수 시 ADR) · TASK-086 WSL 검증 · TASK-087 배포. 착수는 Master 결정. (MS-025 Done — v1.5.2)
 4. 그 뒤 후보(Human 결정): INT-002(원격·크로스, MS-019 · MS-020 Deferred). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -166,7 +168,7 @@
 
 | 항목 | 상태 |
 |---|---|
-| v1.5.1 실사용 확인 | Human — 그룹 Stop · 디버그 Stop, 영어 Windows의 VS 비ASCII 경로 |
+| v1.5.1 · v1.5.2 실사용 확인 | Human — 그룹 Stop · 디버그 Stop, 영어 Windows의 VS 비ASCII 경로, 그룹 멤버 의존 재확인 |
 | v1.5.0 회사 솔루션 실사용 | Human 확인 대기 |
 
 ---

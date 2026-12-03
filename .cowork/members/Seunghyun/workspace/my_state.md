@@ -20,7 +20,8 @@
 
 | Task ID | 제목 | 관련 Milestone | 상태 | 진행률 | 블로커 |
 |---------|------|----------------|------|--------|--------|
-| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Done | #062 통과 · R74-01 처리 · main 반영 | — |
+| TASK-082 | 통합 검증 + 문서 + v1.5.2 배포 | MS-025 | Done | v1.5.2 게시 완료 | Human 실사용 확인 |
+| TASK-080 | 그룹 멤버 시작 직전 의존 재확인 | MS-025 | Done | v1.5.2에 포함 | — |
 | TASK-079 | 그룹 실행 뒤 인계 | — | Done | v1.5.1 게시 완료 | Human 실사용 확인 |
 | TASK-078 | 통합 검증 + 문서 + v1.5.0 배포 | MS-024 | Done | 게시 완료 | Human 회사 레포 확인 |
 
@@ -56,8 +57,8 @@
 ## 다음 시작점
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
-2. **v1.5.1 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로. 이월은 project_state 이월 백로그.
-3. **TASK-082 v1.5.2 배포** — TASK-080 Done(main 반영 #060, 로컬 main · 미push) · TASK-081 Done(EV-033). CHANGELOG(coreclr 미실측 문구 제거 · 그룹 의존 재확인) · 버전 · VSIX · CI(push) · 게시는 Master 지시 시.
+2. **v1.5.1 · v1.5.2 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로, 그룹 멤버 의존 재확인. 이월은 project_state 이월 백로그.
+3. **MS-026(v1.6.0)** — TASK-083~087(Planned), 착수는 Master 결정. MS-025 Done(v1.5.2 게시 #060).
 4. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---

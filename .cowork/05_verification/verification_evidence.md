@@ -558,6 +558,15 @@
 - 검증: tsc · eslint · `git diff --check` Pass, unit 504, 숨은 데스크톱 통합 단일 120 + 1 pending · 멀티 4(19:32~19:34 KST).
 - 미확인: CI(push 전).
 
+### MS-025 마감 — v1.5.2 게시 (세션 #060, 2026-12-03)
+
+- Master 「푸시하면 ci돌아가지? 그거 보고 배포하자」. 절차는 v1.5.1과 같음.
+- main push `5d9cc11..331b565`(TASK-080 · 081 기록 포함) → CI 47093971187 초록(검사 · 통합, 20:19 KST).
+- 릴리즈 커밋 `6e9ba59`: CHANGELOG `[1.5.2] - 2026-12-03`(Fixed 2 · Known issues 1 — v1.5.1 알려진 이슈 2건 해소), `docs/11_릴리즈노트.md` 2.1 v1.5.2 절(이후 절 번호 한 칸씩) · `.cowork/07_delivery/release_note.md` 표 · 버전 1.5.2. tsc · eslint · unit 504.
+- VSIX `release/devswitcher-tools-1.5.2.vsix`(15파일 · 282,544 bytes), 격리 설치(`code --extensions-dir` 스크래치) `lim8603.devswitcher-tools@1.5.2` 인식.
+- push `331b565..6e9ba59` → CI 47094855742 초록(20:26 KST) → 태그 `v1.5.2`(`6e9ba59`) · GitHub Release(`devswitcher-tools-1.5.2.vsix` 282,544 bytes) · Marketplace `vsce publish` DONE 20:27 · 갤러리 1.5.2 반영 20:33.
+- 미확인: 실사용(Human) — 그룹 멤버의 의존 재확인 동작.
+
 ## coreclr 실행 표식 실측 (EV-033, 세션 #058, 2026-12-02)
 
 - TASK-081 · v1.5.1 Known issue 1. 코드 변경 없음 — 실측만.
