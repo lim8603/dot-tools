@@ -520,6 +520,14 @@
 - **R70-03 · B(낮음)**. `prepareInvocation`이 끝난 뒤 A 종료 및 캐시 무효화 조건에서 `validateAction`이 실제 CMake configure를 한 번 더 수행했다. 수정본은 그 뒤 B의 Run을 막았다. 캐시 무효화 시점은 하네스에서 통제했다.
 - 타입 검사·린트·`git diff --check`·번들 및 시험 컴파일 통과. 단위 497건, 숨은 데스크톱 VS Code 통합 단일 루트 115건(Windows POSIX 전용 1건 건너뜀)·멀티루트 4건 통과. R70-01 조치 및 재검증까지 게시 보류 권고. 상세 `session_2026-12-02_059.md`.
 
+### R70-01~03 처리 (세션 #060, 2026-12-03)
+
+- 코드 `8d250e6` · ADR-027 「리뷰 #059 후속 — R70-01~03」. Master 「세 건 모두 고치고 재리뷰 요청해」.
+- 새 시험: 단위 3(`groupSequencer.test.ts` — 준비 대기 중 의존 끝남 → 즉시 의존 지목 · 알림 없이 준비 실패 시 끝난 의존 지목 · 의존이 살아 있으면 종속 멤버 지목 그대로), 통합 4(`stopDuringPrepare.test.ts` — R70-01 빌드 종료 23 · R70-01 빌드 전 명령 실패(say.js 41) · R70-03 `prepareInvocation` 도중 의존 종료 · R70-02 실제 그룹: svc 게이트 → pre의 닫힌 포트 준비 확인(타임아웃 15 s) 중 svc 종료).
+- **수정 전 대조(제품 세 파일만 `56ac041`로 되돌림)**: 단위 R70-02 둘 실패(의존이 살아 있을 때 시험은 통과 — 기존 동작 보존 확인). 통합 4건 모두 실패 — 빌드 · 명령 실패가 「svc: a member it depends on ended」로 덮임(R70-01 둘), `validateAction`까지 진행(R70-03), 14,861 ms 기다림(R70-02). 수정 후 4건 통과(R70-02 4.3 s 안, 「"svc" was ready, then ended」 한 번).
+- 검증: tsc · eslint · `git diff --check` Pass, unit 500, 숨은 데스크톱 통합 단일 119 + 1 pending · 멀티 4(17:58~18:01 KST).
+- 미확인: 디버그 멤버의 post-build 실패 경로(같은 `runBuildEvents`/`endedIt`를 거치나 시험은 빌드 전 명령), 실제 CMake 재configure 경로(R70-03은 가짜 어댑터의 단계 게이트로 확인), CI(push 전).
+
 ## coreclr 실행 표식 실측 (EV-033, 세션 #058, 2026-12-02)
 
 - TASK-081 · v1.5.1 Known issue 1. 코드 변경 없음 — 실측만.
