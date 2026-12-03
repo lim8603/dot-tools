@@ -93,7 +93,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
 2. **v1.5.1 · v1.5.2 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로, 그룹 멤버의 의존 재확인(의존이 끝나면 더 시작하지 않고 그 의존을 지목).
-3. **MS-026(v1.6.0)** — TASK-083 폴더별 RelativePattern 스캔 · TASK-084 임의 환경 변수 편집기 · TASK-085 .NET 솔루션 멤버 `$(SolutionDir)`(착수 시 ADR) · TASK-086 WSL 검증 · TASK-087 배포. 착수는 Master 결정. (MS-025 Done — v1.5.2)
+3. **MS-026(v1.6.0)** — TASK-083 폴더별 RelativePattern 스캔 · TASK-084 임의 환경 변수 편집기 · TASK-085 .NET 솔루션 멤버 `$(SolutionDir)`(착수 시 ADR) · TASK-086 WSL 검증 · TASK-087 배포. **착수 시점 결정(Master, 2026-12-03): v1.5.2 실사용 확인 뒤 시작** — 확인 결과(2번)를 받으면 착수. (MS-025 Done — v1.5.2)
 4. 그 뒤 후보(Human 결정): INT-002(원격·크로스, MS-019 · MS-020 Deferred). (MS-018 · MS-014는 이미 Done)
 
 ---
@@ -168,7 +168,7 @@
 
 | 항목 | 상태 |
 |---|---|
-| v1.5.1 · v1.5.2 실사용 확인 | Human — 그룹 Stop · 디버그 Stop, 영어 Windows의 VS 비ASCII 경로, 그룹 멤버 의존 재확인 |
+| v1.5.1 · v1.5.2 실사용 확인 | Human — 그룹 Stop · 디버그 Stop, 영어 Windows의 VS 비ASCII 경로, 그룹 멤버 의존 재확인. 2026-12-03 「아직 확인 전」. **MS-026 착수 조건** |
 | v1.5.0 회사 솔루션 실사용 | Human 확인 대기 |
 
 ---

@@ -58,7 +58,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트 빌드. Marketplace 1.5.0 반영 확인.
 2. **v1.5.1 · v1.5.2 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로, 그룹 멤버 의존 재확인. 이월은 project_state 이월 백로그.
-3. **MS-026(v1.6.0)** — TASK-083~087(Planned), 착수는 Master 결정. MS-025 Done(v1.5.2 게시 #060).
+3. **MS-026(v1.6.0)** — TASK-083~087(Planned). Master 결정(2026-12-03): **v1.5.2 실사용 확인 뒤 시작**(확인은 아직 전). MS-025 Done(v1.5.2 게시 #060).
 4. 이월 상세는 project_state.md의 이월 백로그 참조.
 
 ---
