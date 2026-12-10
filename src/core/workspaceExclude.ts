@@ -55,32 +55,69 @@ export function workspaceScan(): WorkspaceScan {
   return { find: (glob, maxResults) => findWithPlan(plan, folders, glob, maxResults) };
 }
 
+/**
+ * Run the plan. With no folder searched on its own this is the one `findFiles` call that
+ * always shipped. Otherwise every file is taken from exactly one search: the one for the
+ * folder that owns it — the innermost workspace folder holding it (`getWorkspaceFolder`).
+ * A folder searched on its own may contain another workspace folder (nested folders), and
+ * its RelativePattern search walks into it; those files belong to the inner folder, so they
+ * are dropped there and come from the inner folder's own search — with its exclusions —
+ * or from the shared one (R78-01: no duplicates, no inner exclusion bypassed).
+ *
+ * With a result cap each search is capped too, and the passes stop once enough is found.
+ * A capped search whose results the owner check thins out is repeated uncapped (R78-02).
+ */
 async function findWithPlan(
   plan: ScanPlan,
   folders: readonly vscode.WorkspaceFolder[],
   glob: string,
   maxResults: number | undefined,
 ): Promise<vscode.Uri[]> {
-  const skipped = new Set(plan.shared.skipFolders.flatMap((i) => (folders[i] ? [folders[i].uri.toString()] : [])));
-  const inSkipped = (uri: vscode.Uri): boolean => {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    return folder !== undefined && skipped.has(folder.uri.toString());
-  };
-  const found: vscode.Uri[] = [];
-  // Every folder searched on its own → nothing is left for the shared search.
-  if (skipped.size < Math.max(folders.length, 1)) {
-    // A result cap would count files the skip then drops, so cap only an unfiltered search.
-    const shared = await vscode.workspace.findFiles(glob, plan.shared.exclude, skipped.size === 0 ? maxResults : undefined);
-    found.push(
-      ...(skipped.size === 0
-        ? shared
-        : shared.filter((uri) => !inSkipped(uri))),
-    );
+  if (plan.own.length === 0) {
+    return vscode.workspace.findFiles(glob, plan.shared.exclude, maxResults);
   }
+  const ownerKey = (uri: vscode.Uri): string | undefined => vscode.workspace.getWorkspaceFolder(uri)?.uri.toString();
+  const skipped = new Set(plan.shared.skipFolders.flatMap((i) => (folders[i] ? [folders[i].uri.toString()] : [])));
+  const passes: { include: vscode.GlobPattern; exclude: string; keep: (uri: vscode.Uri) => boolean }[] = [];
   for (const own of plan.own) {
     const folder = folders[own.folder];
     if (folder) {
-      found.push(...(await vscode.workspace.findFiles(new vscode.RelativePattern(folder, glob), own.exclude, maxResults)));
+      const key = folder.uri.toString();
+      passes.push({ include: new vscode.RelativePattern(folder, glob), exclude: own.exclude, keep: (uri) => ownerKey(uri) === key });
+    }
+  }
+  // Every folder searched on its own → nothing is left for the shared search.
+  if (skipped.size < folders.length) {
+    passes.push({
+      include: glob,
+      exclude: plan.shared.exclude,
+      keep: (uri) => {
+        const owner = ownerKey(uri);
+        return owner === undefined || !skipped.has(owner);
+      },
+    });
+  }
+
+  const found: vscode.Uri[] = [];
+  const seen = new Set<string>();
+  for (const pass of passes) {
+    const need = maxResults === undefined ? undefined : maxResults - found.length;
+    if (need !== undefined && need <= 0) {
+      break;
+    }
+    let hits = await vscode.workspace.findFiles(pass.include, pass.exclude, need);
+    let kept = hits.filter(pass.keep);
+    if (need !== undefined && kept.length < need && hits.length >= need) {
+      // The cap was spent on files another search owns — this search may hold more.
+      hits = await vscode.workspace.findFiles(pass.include, pass.exclude);
+      kept = hits.filter(pass.keep);
+    }
+    for (const uri of kept) {
+      const key = uri.toString();
+      if (!seen.has(key)) {
+        seen.add(key);
+        found.push(uri); // one at a time: spreading a huge result list overflows the stack (R78-02)
+      }
     }
   }
   return maxResults === undefined ? found : found.slice(0, maxResults);
