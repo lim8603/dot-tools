@@ -60,10 +60,12 @@ export function resolveSlnRef(slnRel: string, refPath: string): string {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Generated-manifest exclusion (ADR-021) — CMake's VS generator writes .sln/.slnx
-// and .vcxproj files into its build tree, always next to (or under) a CMakeCache.txt.
-// Excluding every manifest at or below a marker dir keeps the CMake adapter the sole
-// owner of those trees and stops the switcher flooding with ZERO_CHECK/ALL_BUILD.
+// Generated-manifest exclusion (ADR-021, narrowed by ADR-029) — CMake's VS generator
+// writes .sln/.slnx and .vcxproj files into its build tree, always next to (or under) a
+// CMakeCache.txt. Those stay the CMake adapter's (no ZERO_CHECK/ALL_BUILD flood). A
+// marker dir only says where to look: a hand-written solution that happens to sit in the
+// same tree (another tool configured CMake into the folder holding it) is kept, so its
+// members still build through it instead of alone (field report, TASK-088).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The directory part of a '/'-separated rel path ('' for a workspace-root file). */
@@ -72,16 +74,116 @@ function relDir(rel: string): string {
   return idx === -1 ? '' : rel.slice(0, idx);
 }
 
+/** Whether `rel` lies in (or under) one of the marker dirs ('' = the workspace root). */
+function underMarker(rel: string, markerDirs: string[]): boolean {
+  const dir = relDir(rel);
+  return markerDirs.some((marker) => marker === '' || dir === marker || dir.startsWith(`${marker}/`));
+}
+
 /**
- * Drop manifests that live in (or under) any marker directory. `markerDirs` are the
- * workspace-relative dirs holding a CMakeCache.txt ('' = the workspace root itself,
- * which would exclude everything — that only happens when the root IS a build tree).
+ * A solution CMake wrote: every one has an ALL_BUILD project (the VS generator makes it for
+ * each project() directory; CMAKE_SUPPRESS_REGENERATION drops ZERO_CHECK, never ALL_BUILD).
  */
-export function filterGeneratedManifests(rels: string[], markerDirs: string[]): string[] {
-  return rels.filter((rel) => {
-    const dir = relDir(rel);
-    return !markerDirs.some((marker) => marker === '' || dir === marker || dir.startsWith(`${marker}/`));
-  });
+export function isCmakeGeneratedSolution(content: string, kind: 'sln' | 'slnx'): boolean {
+  return parseSolution(content, kind).members.some((m) => manifestStem(m.path).toLowerCase() === 'all_build');
+}
+
+/**
+ * A .vcxproj CMake wrote, read from its content: CMAKE_INTDIR (defined for every compiled
+ * target), the regeneration stamp and ZERO_CHECK (utility targets, references to it), or a
+ * rule file under CMakeFiles (custom/INSTALL targets, also with regeneration suppressed).
+ */
+export function isCmakeGeneratedVcxproj(content: string): boolean {
+  return /CMAKE_INTDIR=|generate\.stamp|ZERO_CHECK|[\\/]CMakeFiles[\\/]/i.test(content);
+}
+
+/** What filterGeneratedManifests kept, and the contents it had to read to decide. */
+export interface GeneratedFilterResult {
+  kept: string[];
+  /** rel → content for every manifest read while judging — callers reuse it. */
+  contents: Map<string, string>;
+}
+
+/**
+ * Drop the manifests CMake generated. `markerDirs` are the workspace-relative dirs holding a
+ * CMakeCache.txt ('' = the workspace root itself). Only manifests at or below a marker are
+ * judged, and by what they are, not where they are:
+ *  - anything under a `CMakeFiles` directory (CMake's own scratch: compiler-id projects);
+ *  - a solution with an ALL_BUILD project, and the .vcxproj it lists (dropped unread);
+ *  - any other .vcxproj whose content carries CMake's marks (isCmakeGeneratedVcxproj).
+ * Everything else — a hand-written solution in the tree, its hand-written projects — is
+ * kept. A manifest that cannot be read is kept (the caller's own read skips it).
+ */
+export async function filterGeneratedManifests(
+  rels: string[],
+  markerDirs: string[],
+  read: (rel: string) => Promise<string | undefined>,
+  options: { ignoreCase?: boolean } = {},
+): Promise<GeneratedFilterResult> {
+  const key = (rel: string): string => (options.ignoreCase ? rel.toLowerCase() : rel);
+  const contents = new Map<string, string>();
+  const dropped = new Set<string>();
+  const judged = rels.filter((rel) => markerDirs.length > 0 && underMarker(rel, markerDirs));
+  for (const rel of judged) {
+    if (rel.split('/').some((part) => part.toLowerCase() === 'cmakefiles')) {
+      dropped.add(rel);
+    }
+  }
+  const generatedMembers = new Set<string>();
+  for (const rel of judged) {
+    const kind = /\.sln$/i.test(rel) ? 'sln' : /\.slnx$/i.test(rel) ? 'slnx' : undefined;
+    if (!kind || dropped.has(rel)) {
+      continue;
+    }
+    const content = await read(rel);
+    if (content === undefined) {
+      continue;
+    }
+    contents.set(rel, content);
+    if (isCmakeGeneratedSolution(content, kind)) {
+      dropped.add(rel);
+      for (const member of parseSolution(content, kind).members) {
+        generatedMembers.add(key(resolveSlnRef(rel, member.path)));
+      }
+    }
+  }
+  for (const rel of judged) {
+    if (!/\.vcxproj$/i.test(rel) || dropped.has(rel)) {
+      continue;
+    }
+    if (generatedMembers.has(key(rel))) {
+      dropped.add(rel);
+      continue;
+    }
+    const content = await read(rel);
+    if (content === undefined) {
+      continue;
+    }
+    contents.set(rel, content);
+    if (isCmakeGeneratedVcxproj(content)) {
+      dropped.add(rel);
+    }
+  }
+  return { kept: rels.filter((rel) => !dropped.has(rel)), contents };
+}
+
+/**
+ * The solution macros a .vcxproj reads itself (`$(SolutionDir)` …), in first-use order.
+ * MSBuild sets them only when it builds through a solution, so a project using them that
+ * no solution lists builds with them missing (ADR-029 — warned, not blocked).
+ */
+export function solutionMacrosIn(content: string): string[] {
+  const found: string[] = [];
+  const re = /\$\(\s*(Solution(?:Dir|Name|Path|FileName|Ext))\s*\)/gi;
+  for (let m = re.exec(content); m; m = re.exec(content)) {
+    const name = ['SolutionDir', 'SolutionName', 'SolutionPath', 'SolutionFileName', 'SolutionExt'].find(
+      (n) => n.toLowerCase() === m![1].toLowerCase(),
+    )!;
+    if (!found.includes(name)) {
+      found.push(name);
+    }
+  }
+  return found;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

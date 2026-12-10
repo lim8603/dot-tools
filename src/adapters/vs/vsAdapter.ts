@@ -33,6 +33,7 @@ import {
   responseDirProblem,
   responseFile,
   solutionContextProperties,
+  solutionMacrosIn,
   solutionProperties,
   userMsbuildProperties,
 } from './vsBridge';
@@ -69,6 +70,8 @@ interface VcxprojMeta {
   pairs: string[];
   /** 'static library' / 'dynamic library' … for library vcxprojs; undefined = runnable. */
   libraryKind?: string;
+  /** Solution macros the project file reads itself (`SolutionDir` …) — ADR-029 warning. */
+  solutionMacros: string[];
 }
 
 /** A parsed solution and the file stamp it was read at (R26-10: a build right after a
@@ -105,7 +108,11 @@ async function readManifest(uri: vscode.Uri): Promise<string | undefined> {
 }
 
 function parseVcxprojMeta(content: string): VcxprojMeta {
-  return { ...parseVcxprojConfigurations(content), libraryKind: describeVcxprojType(content) };
+  return {
+    ...parseVcxprojConfigurations(content),
+    libraryKind: describeVcxprojType(content),
+    solutionMacros: solutionMacrosIn(content),
+  };
 }
 
 /** A .vcxproj's metadata, re-read from disk on a cold cache (listProjects normally ran first). */
@@ -346,6 +353,29 @@ function fallbackReason(project: ProjectInfo, ctx: MemberContext | undefined): s
   return undefined;
 }
 
+/**
+ * Why a .vcxproj that no solution lists may not build the way Visual Studio builds it
+ * (ADR-029): it reads solution macros itself, and outside a solution MSBuild sets
+ * `$(SolutionDir)` to the project's own folder and `$(SolutionName)` / `$(SolutionPath)` …
+ * to `*Undefined*` (measured, MSBuild 18) — imports named after the solution are skipped,
+ * paths built from it point elsewhere. Warned, not blocked: some projects mean it.
+ */
+async function standaloneReason(project: ProjectInfo): Promise<string | undefined> {
+  if (isSolution(project) || solutionPathOf(project)) {
+    return undefined;
+  }
+  const macros = (await vcxprojMeta(project.manifestPath)).solutionMacros;
+  if (macros.length === 0) {
+    return undefined;
+  }
+  return (
+    `'${project.name}' uses ${macros.map((m) => `$(${m})`).join(', ')}, but no solution in the workspace ` +
+    `lists it — it builds on its own, where MSBuild sets $(SolutionDir) to the project's folder and the ` +
+    `other solution macros to *Undefined*. If it belongs to a .sln, open a folder that holds both and check ` +
+    `that devSwitcher.scan.exclude does not hide the solution.`
+  );
+}
+
 /** How MSBuild evaluates the built binary's path for this project (run/debug). `ctx` is the
  *  member's solution context as the caller loaded it (undefined: standalone, or unreadable). */
 function evalCall(project: ProjectInfo, sel: Selection, config: InvocationConfig, ctx: MemberContext | undefined): MsbuildCall {
@@ -572,8 +602,9 @@ export const vsAdapter: LanguageAdapter = {
 
   async listProjects(manifests) {
     // CMake's VS generator writes .sln/.slnx/.vcxproj into its build trees — always at or
-    // below a CMakeCache.txt. Collect those marker dirs once and filter the candidates
-    // (ADR-021), so the CMake adapter stays the sole owner of generated trees.
+    // below a CMakeCache.txt. Collect those marker dirs once and drop what CMake generated
+    // there (ADR-021), so the CMake adapter stays the sole owner of generated trees; a
+    // hand-written solution in such a tree stays (judged by content, ADR-029).
     const candidates = new Map<string, { uri: vscode.Uri; folder: vscode.WorkspaceFolder; kind: 'sln' | 'slnx' | 'vcxproj' }>();
     for (const uri of manifests) {
       const kind = manifestKind(uri.fsPath);
@@ -595,19 +626,31 @@ export const vsAdapter: LanguageAdapter = {
       const idx = rel.lastIndexOf('/');
       return idx === -1 ? '' : rel.slice(0, idx);
     });
-    const kept = filterGeneratedManifests([...candidates.keys()], markerDirs);
+    // Stamps are taken before any read (the filter reads solutions too): a save in between
+    // leaves an older stamp, so the next build re-reads (R26-10).
+    const stamps = new Map<string, string | undefined>();
+    for (const [rel, c] of candidates) {
+      if (c.kind !== 'vcxproj') {
+        stamps.set(rel, fileStamp(c.uri));
+      }
+    }
+    const { kept, contents } = await filterGeneratedManifests(
+      [...candidates.keys()],
+      markerDirs,
+      async (rel) => {
+        const c = candidates.get(rel);
+        return c ? readManifest(c.uri) : undefined;
+      },
+      { ignoreCase: process.platform === 'win32' },
+    );
 
     const entries: VsManifestEntry[] = [];
-    const stamps = new Map<string, string | undefined>(); // taken before the read: a save in between re-reads later
     for (const rel of kept) {
       const c = candidates.get(rel);
       if (!c) {
         continue;
       }
-      if (c.kind !== 'vcxproj') {
-        stamps.set(rel, fileStamp(c.uri));
-      }
-      const content = await readManifest(c.uri);
+      const content = contents.get(rel) ?? (await readManifest(c.uri));
       if (content === undefined) {
         continue; // unreadable — the watcher retries on save
       }
@@ -839,7 +882,8 @@ export const vsAdapter: LanguageAdapter = {
     if (reason) {
       throw new DevSwitcherError('VS_NOT_IN_CONFIGURATION', reason);
     }
-    const fallback = fallbackReason(project, peekMemberContext(project));
+    const fallback =
+      fallbackReason(project, peekMemberContext(project)) ?? (await standaloneReason(project));
     if (fallback && !warnedFallbacks.has(`${project.id}\0${fallback}`)) {
       warnedFallbacks.add(`${project.id}\0${fallback}`);
       void vscode.window.showWarningMessage(`DevSwitcher: ${fallback}`);

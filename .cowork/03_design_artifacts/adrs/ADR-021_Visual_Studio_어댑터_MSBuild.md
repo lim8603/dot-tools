@@ -20,7 +20,7 @@ Human 요구(세션 #017): "Visual Studio 프로젝트도 대응 가능한지? �
 
 ## Decision (결정)
 
-- **감지·제외**: 글롭 `**/*.sln`·`**/*.slnx`·`**/*.vcxproj`. listProjects에서 워크스페이스의 `CMakeCache.txt` 위치를 1회 수집해, **마커 디렉토리(및 하위)에 있는 매니페스트는 전부 제외**(순수 필터 `filterGeneratedManifests` — 단위 테스트 가능). CMake 빌드 트리의 생성물은 CMake 어댑터가 계속 소유한다.
+- **감지·제외**: 글롭 `**/*.sln`·`**/*.slnx`·`**/*.vcxproj`. listProjects에서 워크스페이스의 `CMakeCache.txt` 위치를 1회 수집해, **마커 디렉토리(및 하위)에 있는 매니페스트는 전부 제외**(순수 필터 `filterGeneratedManifests` — 단위 테스트 가능). CMake 빌드 트리의 생성물은 CMake 어댑터가 계속 소유한다. → **ADR-029(2026-12-10)가 대체**: 마커 아래는 파일 내용으로 생성물만 제외하고, 손으로 만든 솔루션 · 프로젝트는 남긴다.
 - **.csproj 경계(A안)**: vs 어댑터는 `.vcxproj`만 프로젝트로 만든다. 솔루션 파싱 시 `.csproj` 항목은 무시 — dotnet 어댑터가 기존대로 감지·빌드·디버그. 혼합 솔루션의 C# 프로젝트는 솔루션 트리 밖 평면 dotnet 항목으로 표시(수용된 트레이드오프).
 - **계층(ADR-019 재사용)**: `.sln`/`.slnx` = 루트 ProjectInfo("솔루션", VS 솔루션 뷰 멘탈 모델), 솔루션이 참조하는 `.vcxproj` = 하위(`parentId`). 어느 솔루션에도 속하지 않는 `.vcxproj`는 독립 최상위. `ConfigurationType`이 Application이 아닌 프로젝트는 `library: true` + `validateAction` veto("built, but not run").
 - **칩**: **profile = Configuration**(vcxproj `ProjectConfigurations` 파싱, 기본 Debug) · **architecture = Platform**(x64/Win32/ARM64, 기본 x64). Target 칩 없음 — 프로젝트 단위가 이미 vcxproj라 CMake의 타겟 축이 불필요. 솔루션 루트 build = 전체 빌드, 루트 run/debug는 validateAction이 "하위 프로젝트를 고르라" 안내.

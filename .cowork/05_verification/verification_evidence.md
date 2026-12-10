@@ -577,3 +577,12 @@
 - 실행 3회: 1회째는 dotnet 어댑터의 필수 확장(C# Dev Kit)이 없어 「debug cancelled」 — 하네스 환경 문제, Dev Kit 추가 뒤 2 · 3회째 모두 통과. 3회째 A는 앞 실행이 남긴 PID 파일을 읽어 A의 PID 판정은 2회째 값을 씀(B · C는 파일을 지운 뒤라 유효).
 - 결론: **coreclr도 표식이 남는다** — 실측한 디버거 6종(js-debug · CodeLLDB · debugpy · Delve · cppvsdbg · coreclr) 모두. v1.5.2 CHANGELOG에서 Known issue 1의 「coreclr is not measured yet」을 걷어 낸다(TASK-082). 표식을 지우는 구성 제공자가 있으면 추적 불가로 알리는 동작(R50-01)은 그대로 둔다.
 - 미확인: Hot Reload 켠 상태 · C# Dev Kit 없이 C# 확장만 있는 구성(DevSwitcher는 Dev Kit을 요구) · 첨부(attach) 모드.
+
+## CMake 트리 아래 손으로 만든 솔루션 (EV-034, 세션 #063, 2026-12-10) — TASK-088 / ADR-029
+
+- 출처: Master 실사용 제보(v1.5.2, VS 2022 C++). 손 솔루션이 다른 도구가 만든 `CMakeCache.txt` 폴더 아래에 있어 목록에서 빠지고, 멤버가 단독 빌드되어 `$(SolutionName)` 기반 import가 빠짐.
+- 실측: MSBuild 18 단독 빌드 `-getProperty` — `SolutionDir` = 프로젝트 폴더, `SolutionName` · `SolutionPath` = `*Undefined*`. CMake 4.4 생성 타깃 vcxproj(`fixtures/cmake/nested/build`)에는 `CMakeLists.txt` 규칙이 없고 `CMAKE_INTDIR=`가 있음.
+- 수정 전 재현: 옛 컴파일본 `filterGeneratedManifests([손 sln, app, 생성물…], ['build'])` → `["app/app.vcxproj"]`(솔루션 빠짐). 새 통합 시험 `vsGeneratedTree.test.ts`를 옛 코드로 → 3 실패(솔루션 누락 · 프로젝트 직접 빌드 · 경고 없음).
+- 수정 후: 같은 시험 3 통과 — 실제 VS Code `findFiles` → `listProjects`에서 손 솔루션 · 멤버 유지, 생성물(ALL_BUILD · ZERO_CHECK · 타깃 3 · CMakeFiles 2) 제외, 멤버 빌드가 `acme.sln /t:app`로 실제 MSBuild 성공(솔루션 이름 속성 시트 import), 단독 프로젝트 경고 1회.
+- 전체: tsc · eslint 통과, unit 513, 통합 123 + 1 pending, 멀티루트 4(숨은 데스크톱).
+- 미확인: 회사 레포 실사용 재확인(Human) · CI(push 전).

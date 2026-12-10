@@ -9,7 +9,10 @@ import {
   describePropertyLine,
   describeVcxprojType,
   filterGeneratedManifests,
+  isCmakeGeneratedSolution,
+  isCmakeGeneratedVcxproj,
   isLibraryVcxproj,
+  solutionMacrosIn,
   manifestStem,
   msbuildArgv,
   msbuildBuildArgs,
@@ -107,27 +110,141 @@ describe('normalizeRelPath / resolveSlnRef', () => {
   });
 });
 
-describe('filterGeneratedManifests (CMakeCache marker, ADR-021)', () => {
-  it('drops manifests at or below a marker dir and keeps the rest', () => {
-    const rels = [
-      'demo/demo.sln',
-      'demo/app/app.vcxproj',
-      'cmake/hello/build/hello.slnx',
-      'cmake/hello/build/hello.vcxproj',
-      'cmake/hello/build/sub/deeper.vcxproj',
-    ];
-    const kept = filterGeneratedManifests(rels, ['cmake/hello/build']);
-    assert.deepEqual(kept, ['demo/demo.sln', 'demo/app/app.vcxproj']);
+describe('filterGeneratedManifests (CMakeCache marker, ADR-021 · ADR-029)', () => {
+  // The real output of CMake's VS generator (CMake 4.4, VS 18), checked in as a fixture.
+  const NESTED = join(process.cwd(), 'src', 'test', 'fixtures', 'cmake', 'nested', 'build');
+  const GENERATED = [
+    'nested-demo.slnx',
+    'ALL_BUILD.vcxproj',
+    'ZERO_CHECK.vcxproj',
+    'app/nested-app.vcxproj',
+    'libs/mathlib/mathlib.vcxproj',
+    'tools/cli/nested-cli.vcxproj',
+    'CMakeFiles/4.4.2/VCTargetsPath.vcxproj',
+    'CMakeFiles/4.4.2/CompilerIdCXX/CompilerIdCXX.vcxproj',
+  ];
+  const fixtureFiles = (prefix: string): Map<string, string> =>
+    new Map(GENERATED.map((rel) => [`${prefix}${rel}`, readFileSync(join(NESTED, ...rel.split('/')), 'utf8')]));
+
+  /** A reader over in-memory files that records what it was asked for. */
+  function reader(files: Map<string, string>): { read: (rel: string) => Promise<string | undefined>; asked: string[] } {
+    const asked: string[] = [];
+    return {
+      asked,
+      read: async (rel) => {
+        asked.push(rel);
+        return files.get(rel);
+      },
+    };
+  }
+
+  // The field report's shape (TASK-088): another tool configured CMake into `build/`, where
+  // a hand-written solution already lived (`build/vs12/`) listing a project outside it.
+  const HAND_SLN = SLN.replace('"app\\app.vcxproj"', '"..\\..\\app\\app.vcxproj"');
+
+  it('keeps a hand-written solution under a marker dir and drops what CMake generated there', async () => {
+    const files = fixtureFiles('build/');
+    files.set('build/vs12/acme.sln', HAND_SLN);
+    files.set('app/app.vcxproj', VCXPROJ_EXE);
+    const rels = [...files.keys()];
+    const { read } = reader(files);
+    const { kept } = await filterGeneratedManifests(rels, ['build'], read);
+    assert.deepEqual(kept, ['build/vs12/acme.sln', 'app/app.vcxproj']);
   });
-  it('does not confuse sibling dirs sharing a prefix', () => {
-    const kept = filterGeneratedManifests(['build2/a.vcxproj'], ['build']);
+
+  it('the hand-written solution keeps its member, so the member is not left to build alone', async () => {
+    const files = fixtureFiles('build/');
+    files.set('build/vs12/acme.sln', HAND_SLN);
+    files.set('app/app.vcxproj', VCXPROJ_EXE);
+    const { kept, contents } = await filterGeneratedManifests([...files.keys()], ['build'], reader(files).read);
+    const roles = classifyVsManifests(
+      kept.map((rel) => ({
+        rel,
+        kind: (rel.endsWith('.sln') ? 'sln' : 'vcxproj') as 'sln' | 'vcxproj',
+        content: contents.get(rel) ?? files.get(rel)!,
+      })),
+    );
+    const app = roles.find((r) => r.rel === 'app/app.vcxproj');
+    assert.equal(app?.role, 'sub');
+    assert.equal(app?.parentRel, 'build/vs12/acme.sln');
+  });
+
+  it('drops a whole generated tree, members of the generated solution unread', async () => {
+    const files = fixtureFiles('cmake/nested/build/');
+    const { read, asked } = reader(files);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['cmake/nested/build'], read);
+    assert.deepEqual(kept, []);
+    assert.deepEqual(asked, ['cmake/nested/build/nested-demo.slnx'], 'only the solution is read');
+  });
+
+  it('recognizes generated projects by content when no generated solution lists them', async () => {
+    const files = fixtureFiles('b/');
+    files.delete('b/nested-demo.slnx');
+    files.set('b/hand/tool.vcxproj', VCXPROJ_EXE);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read);
+    assert.deepEqual(kept, ['b/hand/tool.vcxproj']);
+  });
+
+  it('a generated .sln (classic format) is recognized by its ALL_BUILD project', async () => {
+    const gen = SLN.replace('"mathlib", "mathlib\\mathlib.vcxproj"', '"ALL_BUILD", "ALL_BUILD.vcxproj"');
+    const files = new Map([['b/x.sln', gen], ['b/app/app.vcxproj', VCXPROJ_EXE]]);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read);
+    assert.deepEqual(kept, []);
+  });
+
+  it('judges only below a marker: outside manifests are kept unread', async () => {
+    const files = new Map([['demo/demo.sln', SLN], ['demo/app/app.vcxproj', VCXPROJ_EXE]]);
+    const { read, asked } = reader(files);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['build'], read);
+    assert.deepEqual(kept, ['demo/demo.sln', 'demo/app/app.vcxproj']);
+    assert.deepEqual(asked, []);
+  });
+
+  it('does not confuse sibling dirs sharing a prefix', async () => {
+    const { kept } = await filterGeneratedManifests(['build2/a.vcxproj'], ['build'], async () => undefined);
     assert.deepEqual(kept, ['build2/a.vcxproj']);
   });
-  it('a workspace-root marker excludes everything', () => {
-    assert.deepEqual(filterGeneratedManifests(['a.sln', 'x/y.vcxproj'], ['']), []);
+
+  it('a workspace-root marker judges everything by content', async () => {
+    const files = fixtureFiles('');
+    files.set('a.sln', SLN);
+    files.set('app/app.vcxproj', VCXPROJ_EXE);
+    const { kept } = await filterGeneratedManifests([...files.keys()], [''], reader(files).read);
+    assert.deepEqual(kept, ['a.sln', 'app/app.vcxproj']);
   });
-  it('no markers keeps everything', () => {
-    assert.deepEqual(filterGeneratedManifests(['a.sln'], []), ['a.sln']);
+
+  it('an unreadable manifest under a marker is kept (the caller skips it on its own read)', async () => {
+    const { kept } = await filterGeneratedManifests(['b/x.sln', 'b/y.vcxproj'], ['b'], async () => undefined);
+    assert.deepEqual(kept, ['b/x.sln', 'b/y.vcxproj']);
+  });
+
+  it('matches generated-solution members ignoring case when asked (Windows)', async () => {
+    const files = fixtureFiles('b/');
+    const rels = [...files.keys()].map((rel) => (rel === 'b/app/nested-app.vcxproj' ? 'b/APP/Nested-App.vcxproj' : rel));
+    const { read, asked } = reader(new Map(rels.map((rel, i) => [rel, [...files.values()][i]])));
+    const { kept } = await filterGeneratedManifests(rels, ['b'], read, { ignoreCase: true });
+    assert.deepEqual(kept, []);
+    assert.equal(asked.includes('b/APP/Nested-App.vcxproj'), false);
+  });
+
+  it('no markers keeps everything', async () => {
+    const { kept } = await filterGeneratedManifests(['a.sln'], [], async () => undefined);
+    assert.deepEqual(kept, ['a.sln']);
+  });
+});
+
+describe('isCmakeGeneratedVcxproj / isCmakeGeneratedSolution / solutionMacrosIn (ADR-029)', () => {
+  it('hand-written projects and solutions are not CMake output', () => {
+    assert.equal(isCmakeGeneratedVcxproj(VCXPROJ_EXE), false);
+    assert.equal(isCmakeGeneratedSolution(SLN, 'sln'), false);
+    assert.equal(isCmakeGeneratedSolution(SLNX, 'slnx'), false);
+  });
+  it('lists the solution macros a project reads, once each, in first-use order', () => {
+    const content =
+      '<Import Project="$(SolutionDir)PropertySheet.user.$(SolutionName).props" />' +
+      '<OutDir>$(solutiondir)bin\\</OutDir><X>$( SolutionPath )</X>';
+    assert.deepEqual(solutionMacrosIn(content), ['SolutionDir', 'SolutionName', 'SolutionPath']);
+    assert.deepEqual(solutionMacrosIn(VCXPROJ_EXE), []);
   });
 });
 
