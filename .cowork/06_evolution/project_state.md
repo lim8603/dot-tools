@@ -19,14 +19,14 @@
 | 현재 Phase | **Evolve** — v1.5.2 Marketplace·GitHub Release 게시 완료(2026-12-03, #060) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
 | 활성 Milestone | **MS-026** v1.6.0(이월 개선 묶음, Planned). MS-025 Done(v1.5.2) · MS-024 Done(v1.5.0) |
-| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done. TASK-082 Done(v1.5.2 게시, #060). 다음 MS-026 TASK-083~087(Planned) |
+| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done. TASK-082 Done(v1.5.2 게시, #060). 다음 MS-026 TASK-083~088(Planned, TASK-088은 #063 실사용 제보로 추가) |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
 | 공식 산출물 문서 언어 | 한국어 |
-| 마지막 갱신일 | 2026-12-03 |
+| 마지막 갱신일 | 2026-12-10 |
 | 마지막 갱신자 | AI |
-| 참조 세션 로그 | session_2026-12-03_060.md(최신 작업) · session_2026-12-03_062.md(최신 리뷰) |
+| 참조 세션 로그 | session_2026-12-10_063.md(최신) · session_2026-12-03_060.md(최신 작업) · session_2026-12-03_062.md(최신 리뷰) |
 | 최신 배포 | **v1.5.2 Marketplace·GitHub Release 완료**(2026-12-03): main `331b565..6e9ba59` · 태그 `v1.5.2`(`6e9ba59`) · GitHub Release(`devswitcher-tools-1.5.2.vsix` 282,544 bytes) · Marketplace `vsce publish` DONE 20:27 · 갤러리 1.5.2 반영 20:33. 이전 v1.5.1(2026-12-02):  main FF `d0e3a91..4695c85` · 태그 `v1.5.1` · GitHub Release(`devswitcher-tools-1.5.1.vsix` 281,834 bytes) · Marketplace `vsce publish` DONE 00:26 · 갤러리 1.5.1 반영 00:34. 이전 v1.5.0(2026-11-29) |
 
 - `프로젝트 유형`: `Greenfield(신규)` / `Brownfield(기존)`
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #063 (2026-12-10): 실사용 제보 → TASK-088 등록(MS-026).** VS2022 C++ — 손으로 만든 `.sln`이 다른 도구가 만든 `CMakeCache.txt` 폴더 아래에 있어 ADR-021의 폴더 단위 제외에 빠짐 → 멤버 `.vcxproj` 단독 빌드 → `$(SolutionName)` import가 조용히 비어 연쇄 컴파일 오류. 우회(`cmake.buildDirectory` 이동)로 막혀 있지 않아 Master 「패치 대신 MS-026에 포함」. 파일 내용 판정 + 단독 빌드 경고, TASK-085 앞에 착수.
 - **세션 #060 (2026-12-03, 배포): v1.5.2 게시 · MS-025 Done.** Master 「푸시하면 ci돌아가지? 그거 보고 배포하자」. main push → CI 초록 → 릴리즈 커밋 `6e9ba59` → CI 초록 → 태그 `v1.5.2`(`6e9ba59`) · GitHub Release(`devswitcher-tools-1.5.2.vsix` 282,544 bytes) · Marketplace `vsce publish` DONE 20:27 · 갤러리 1.5.2 반영 20:33. EV-032 아래 「MS-025 마감」.
 - **세션 #060 (2026-12-03, 마무리): TASK-080 Done · main 반영 · 브랜치 정리.** #062 낮음 R74-01(준비 완료 뒤 그룹 취소 신호 리스너 잔류)을 고쳐 `1be27fb`(R68 선례대로 재리뷰 없이). unit 504 · 통합 120 + 1 pending · 멀티 4. `fix/group-dependency-recheck`를 main에 FF · 삭제 · main 체크아웃. 병합된 옛 브랜치 로컬 4 · 원격 1 삭제. main은 로컬 전용(미push).
 - **세션 #062 (2026-12-03): TASK-080 R74 기능 재리뷰 통과.** R72-01 해소, 다른 그룹의 건너뛰기 대기와 실제 추적 불가 js-debug 확인. R74-01(낮음, 준비 완료 뒤 부모 abort 구독 잔류)은 후속 검토 항목. EV-032.
@@ -93,7 +94,7 @@
 
 1. **v1.5.0 실사용 확인(Human)** — 회사 레포에서 제보 프로젝트(솔루션 멤버 `$(SolutionName)` · `$(SolutionDir)`)가 빌드되는지. Marketplace 갤러리에 1.5.0이 보이는지(전파 지연)도 함께.
 2. **v1.5.1 · v1.5.2 실사용 확인(Human)** — 그룹 Stop · 디버그 Stop, 영어 Windows + VS 2022 비ASCII 경로, 그룹 멤버의 의존 재확인(의존이 끝나면 더 시작하지 않고 그 의존을 지목).
-3. **MS-026(v1.6.0)** — TASK-083 폴더별 RelativePattern 스캔 · TASK-084 임의 환경 변수 편집기 · TASK-085 .NET 솔루션 멤버 `$(SolutionDir)`(착수 시 ADR) · TASK-086 WSL 검증 · TASK-087 배포. **착수 시점 결정(Master, 2026-12-03): v1.5.2 실사용 확인 뒤 시작** — 확인 결과(2번)를 받으면 착수. (MS-025 Done — v1.5.2)
+3. **MS-026(v1.6.0)** — TASK-083 폴더별 RelativePattern 스캔 · TASK-084 임의 환경 변수 편집기 · TASK-088 CMake 캐시 폴더 아래 손으로 만든 솔루션 · 단독 빌드 경고(#063 제보, ADR-021 개정, TASK-085 앞) · TASK-085 .NET 솔루션 멤버 `$(SolutionDir)`(착수 시 ADR) · TASK-086 WSL 검증 · TASK-087 배포. **착수 시점 결정(Master, 2026-12-03): v1.5.2 실사용 확인 뒤 시작** — 확인 결과(2번)를 받으면 착수. (MS-025 Done — v1.5.2)
 4. 그 뒤 후보(Human 결정): INT-002(원격·크로스, MS-019 · MS-020 Deferred). (MS-018 · MS-014는 이미 Done)
 
 ---
