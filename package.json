@@ -255,7 +255,7 @@
           },
           "default": [],
           "scope": "resource",
-          "markdownDescription": "Folders the workspace scan skips, so their manifests never become projects. Use it for vendored trees, git submodules and anything else you do not want in the switcher.\n\nWrite a folder path (`vendor`, `third_party/grpc`) or a glob (`**/examples/**`). A bare folder name matches that folder anywhere in the workspace.\n\nUser, Workspace and Workspace Folder values are **combined**, not overridden, so a project can add exclusions without discarding your personal ones. In a multi-root workspace a pattern set on one folder applies to the whole scan. Build and VCS directories (`node_modules`, `target`, `.git`) are always skipped and do not need listing. Re-inclusion with `!` is not supported."
+          "markdownDescription": "Folders the workspace scan skips, so their manifests never become projects. Use it for vendored trees, git submodules and anything else you do not want in the switcher.\n\nWrite a folder path (`vendor`, `third_party/grpc`) or a glob (`**/examples/**`). A bare folder name matches that folder anywhere in the workspace.\n\nUser, Workspace and Workspace Folder values are **combined**, not overridden, so a project can add exclusions without discarding your personal ones. In a multi-root workspace a pattern set in one folder's `.vscode/settings.json` applies inside that folder only. Build and VCS directories (`node_modules`, `target`, `.git`) are always skipped and do not need listing. Re-inclusion with `!` is not supported."
         },
         "devSwitcher.projects.showLibraries": {
           "type": "boolean",

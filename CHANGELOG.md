@@ -3,6 +3,25 @@
 All notable changes to DevSwitcher Tools are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A hand-written Visual Studio solution disappeared when a CMake build tree was created
+  around it.** Everything under a `CMakeCache.txt` was treated as CMake output, so a `.sln`
+  kept in, say, `build/vs12/` vanished as soon as another tool configured CMake into
+  `build/`, and its projects built on their own — without `$(SolutionName)` /
+  `$(SolutionDir)`, which broke property-sheet imports and output paths. Generated files are
+  now recognised by their content (ALL_BUILD, CMake's own markers, Visual Studio generator
+  trees only); hand-written solutions and projects next to them stay.
+- **A pattern in one folder's `devSwitcher.scan.exclude` hid matching folders in every
+  folder of a multi-root workspace.** It now applies inside the folder that declares it.
+
+### Added
+
+- A warning, once per session, when a C++ project that no solution lists uses solution
+  macros: it says what MSBuild sets them to when the project builds on its own.
+
 ## [1.5.2] - 2026-12-03
 
 ### Fixed

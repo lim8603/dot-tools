@@ -595,3 +595,11 @@
 - 자체 발견: 첫 판 fixture가 `.gitignore`(`fixtures/**/build/`) 대상 — `fixtures/vs-generated/`로 옮겨 추적.
 - 전체: tsc · eslint 통과, unit 521, 통합 123 + 1 pending, 멀티루트 4(숨은 데스크톱).
 - 미확인: CI(push 뒤 확인) · 회사 레포 재확인(Human) · CMake 3.x 바이너리 · VS 2022 생성물(리뷰도 미확인).
+
+## 폴더별 scan.exclude (EV-035, 세션 #063, 2026-12-10) — TASK-083 / D-27a
+
+- 변경: 멀티루트에서 폴더 자신의 `devSwitcher.scan.exclude`는 그 폴더 안에만 적용. `planScan` — 공통(User + Workspace) 패턴은 전체 검색 1회, 자기 패턴이 있는 폴더만 `RelativePattern`으로 따로 검색하고 공통 검색에서 그 폴더 결과를 뺌. 단일 폴더 · 폴더 패턴 없음은 예전 glob 그대로 1회.
+- 수정 전 재현: 멀티루트 fixture에 `alpha/ignored/package.json` 추가, beta가 `ignored` 제외 → 옛 `excludeGlob()` 검색 결과에 `alpha/ignored/package.json` 없음(1 실패).
+- 수정 후: 멀티루트 6 통과(폴더 안에만 적용 · 레지스트리 스캔 · 결과 상한 1 검색). unit 527(+6 planScan — 검색 횟수 = 1 + 자기 패턴 있는 폴더 수).
+- 전체: tsc · eslint 통과, 통합 123 + 1 pending, 멀티루트 6(숨은 데스크톱).
+- 미확인: 검색 시간 실측(횟수로 대신) · 중첩 워크스페이스 폴더(한 폴더가 다른 폴더 안) · CI.

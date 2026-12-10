@@ -19,7 +19,7 @@
 | 현재 Phase | **Evolve** — v1.5.2 Marketplace·GitHub Release 게시 완료(2026-12-03, #060) |
 | 활성 Intent | **INT-003** 실사용 유지보수(2026-11-27, #025 신설). INT-001 Closed(v1.0.0, D-23). INT-002(원격·크로스, Draft)는 착수 여부 Human 결정 대기 |
 | 활성 Milestone | **MS-026** v1.6.0(이월 개선 묶음, Planned). MS-025 Done(v1.5.2) · MS-024 Done(v1.5.0) |
-| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done. TASK-082 Done(v1.5.2 게시, #060). **TASK-088 Done**(#063, main 반영). 나머지 MS-026 TASK-083~087 Planned |
+| 활성 Task | **TASK-080** 그룹 멤버 시작 직전 의존 재확인 — Done. TASK-082 Done(v1.5.2 게시, #060). **TASK-088 Done**(#063, main 반영) · **TASK-083 In Progress**(#063, 미커밋). 나머지 MS-026 TASK-084~087 Planned |
 | 상태 | Green |
 | 대화 언어 | 한국어 |
 | 작업 문서 언어 | 한국어 |
@@ -42,6 +42,7 @@
 
 ### 한 줄 상태
 
+- **세션 #063 (2026-12-10, 이어서): TASK-083 구현 · 시험 통과(미커밋).** Master 「시작」. 폴더 자신의 `scan.exclude`는 그 폴더 안에만(`planScan` · `workspaceScan`). 옛 코드 멀티루트 1 실패 → 새 코드 통과. unit 527 · 통합 123 + 1 pending · 멀티 6. EV-035. 리뷰 · 커밋 판단 대기.
 - **세션 #063 (2026-12-10, 마무리 전): TASK-088 Done · 리뷰 #064 처리 · main 반영.** R76-01~04(VS 제너레이터 캐시만 · ALL_BUILD 내용 확인 · `NoUpgrade` 표식 · 주석 제외 · 정확 철자 우선 · 경고 값) + 자체 발견(fixture가 gitignore 대상 → `fixtures/vs-generated/`). unit 521 · 통합 123 + 1 pending · 멀티 4. 다음 MS-026 TASK-083.
 - **세션 #063 (2026-12-10, 이어서): TASK-088 구현 · 시험 통과(미커밋).** Master 「TASK-088부터 시작해」. 브랜치 `fix/vs-generated-by-content`. CMake 캐시 폴더 아래는 파일 내용으로 생성물만 제외(ALL_BUILD 솔루션 · `CMAKE_INTDIR=` 등), 솔루션 매크로를 쓰는 단독 `.vcxproj`는 세션당 1회 경고. ADR-029 · EV-034. 새 통합 시험 수정 전 3 실패 → 후 통과. unit 513 · 통합 123 + 1 pending · 멀티 4. 커밋 · 리뷰 판단 대기.
 - **세션 #063 (2026-12-10): 실사용 제보 → TASK-088 등록(MS-026).** VS2022 C++ — 손으로 만든 `.sln`이 다른 도구가 만든 `CMakeCache.txt` 폴더 아래에 있어 ADR-021의 폴더 단위 제외에 빠짐 → 멤버 `.vcxproj` 단독 빌드 → `$(SolutionName)` import가 조용히 비어 연쇄 컴파일 오류. 우회(`cmake.buildDirectory` 이동)로 막혀 있지 않아 Master 「패치 대신 MS-026에 포함」. 파일 내용 판정 + 단독 빌드 경고, TASK-085 앞에 착수.

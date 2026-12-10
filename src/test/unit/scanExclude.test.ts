@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import {
   mergeExcludePatterns,
   normalizeExcludeEntry,
+  planScan,
   toExcludeGlob,
 } from '../../core/scanExclude';
 
@@ -125,5 +126,45 @@ describe('toExcludeGlob', () => {
     for (const dir of BUILTIN) {
       assert.ok(glob.includes(`**/${dir}/**`), `${dir} still excluded`);
     }
+  });
+});
+
+describe('planScan (TASK-083, D-27a)', () => {
+  const OLD_DEFAULT = '**/{target,node_modules,.git,.vscode-test}/**';
+
+  it('no folder patterns: one shared search, the glob that always shipped', () => {
+    assert.deepEqual(planScan(BUILTIN, undefined, undefined, [undefined, undefined, undefined]), {
+      shared: { exclude: OLD_DEFAULT, skipFolders: [] },
+      own: [],
+    });
+  });
+
+  it('User + Workspace patterns stay one shared search for every folder', () => {
+    const plan = planScan(BUILTIN, ['scratch'], ['vendor'], [undefined, []]);
+    assert.deepEqual(plan.own, []);
+    assert.equal(plan.shared.exclude, toExcludeGlob(BUILTIN, ['**/scratch/**', '**/vendor/**']));
+  });
+
+  it('a folder-level pattern applies to that folder only', () => {
+    const plan = planScan(BUILTIN, undefined, ['vendor'], [undefined, ['ignored']]);
+    assert.deepEqual(plan.shared, { exclude: toExcludeGlob(BUILTIN, ['**/vendor/**']), skipFolders: [1] });
+    assert.deepEqual(plan.own, [{ folder: 1, exclude: toExcludeGlob(BUILTIN, ['**/vendor/**', '**/ignored/**']) }]);
+  });
+
+  it('a folder repeating a shared pattern adds nothing and is not searched apart', () => {
+    const plan = planScan(BUILTIN, undefined, ['vendor'], [['vendor/'], undefined]);
+    assert.deepEqual(plan.own, []);
+    assert.deepEqual(plan.shared.skipFolders, []);
+  });
+
+  it('a single folder: its settings file is the workspace one — one search, as before (D-27)', () => {
+    const plan = planScan(BUILTIN, undefined, undefined, [['ignored']]);
+    assert.deepEqual(plan, { shared: { exclude: toExcludeGlob(BUILTIN, ['**/ignored/**']), skipFolders: [] }, own: [] });
+  });
+
+  it('only declared, meaningful entries count (`!x` and blanks are not patterns)', () => {
+    const plan = planScan(BUILTIN, undefined, undefined, [['!keep', '  '], undefined]);
+    assert.deepEqual(plan.own, []);
+    assert.equal(plan.shared.exclude, OLD_DEFAULT);
   });
 });

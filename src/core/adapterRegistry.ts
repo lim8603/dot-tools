@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { ALL_ADAPTERS } from '../adapters';
 import { enabledAdapterIds } from './languageFilter';
-import { excludeGlob } from './workspaceExclude';
+import { workspaceScan } from './workspaceExclude';
 import type { LanguageAdapter, ProjectInfo } from './types';
 
 /**
@@ -55,12 +55,12 @@ export class AdapterRegistry {
    */
   async scan(): Promise<ProjectInfo[]> {
     const generation = ++this.scanGeneration;
-    const exclude = excludeGlob();
+    const search = workspaceScan();
     const results = await Promise.all(
       this.enabledAdapters().map(async (adapter) => {
         const uris: vscode.Uri[] = [];
         for (const glob of adapter.manifestGlobs) {
-          uris.push(...(await vscode.workspace.findFiles(glob, exclude)));
+          uris.push(...(await search.find(glob)));
         }
         // findFiles makes no ordering promise and its order does vary between runs, so the
         // project list would reshuffle on every rescan — entries jumping around the switcher
@@ -139,10 +139,10 @@ export class AdapterRegistry {
       return this.enabledAdapters().filter((a) => ids.has(a.id));
     }
     const present: LanguageAdapter[] = [];
-    const exclude = excludeGlob();
+    const search = workspaceScan();
     for (const adapter of this.enabledAdapters()) {
       for (const glob of adapter.manifestGlobs) {
-        const hits = await vscode.workspace.findFiles(glob, exclude, 1);
+        const hits = await search.find(glob, 1);
         if (hits.length > 0) {
           present.push(adapter);
           break;

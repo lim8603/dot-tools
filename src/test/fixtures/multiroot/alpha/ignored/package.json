@@ -1,0 +1,1 @@
+{ "name": "alpha-ignored", "scripts": { "start": "node -e 0" } }

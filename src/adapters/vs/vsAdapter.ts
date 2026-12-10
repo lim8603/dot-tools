@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { folderRelative, projectRelPath } from '../../core/projectPath';
 import { DevSwitcherError } from '../../core/errors';
 import { ensureExtension } from '../../core/ensureExtension';
-import { excludeGlob } from '../../core/workspaceExclude';
+import { workspaceScan } from '../../core/workspaceExclude';
 import {
   ChipItem,
   CleanScope,
@@ -623,7 +623,7 @@ export const vsAdapter: LanguageAdapter = {
     // Same exclusions as the scan: a marker can only matter below a folder the scan reads,
     // and skipping node_modules / target / user-excluded trees keeps this per-refresh
     // search from walking them (R-5).
-    const found = await vscode.workspace.findFiles('**/CMakeCache.txt', excludeGlob());
+    const found = await workspaceScan().find('**/CMakeCache.txt');
     // Only trees a Visual Studio generator wrote can hold generated VS files (R76-01): a
     // Ninja or Makefile tree's hand-written solutions are not judged at all.
     const markers: vscode.Uri[] = [];

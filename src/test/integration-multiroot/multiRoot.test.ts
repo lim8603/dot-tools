@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert';
 import * as vscode from 'vscode';
 import { nodeAdapter } from '../../adapters/node/nodeAdapter';
+import { AdapterRegistry } from '../../core/adapterRegistry';
 import { folderRelative, projectRelPath } from '../../core/projectPath';
-import { excludeGlob } from '../../core/workspaceExclude';
+import { workspaceScan } from '../../core/workspaceExclude';
 
 /**
  * Multi-root host (fixtures/multiroot: folders `alpha` and `beta`, each with a root
@@ -34,9 +35,24 @@ describe('multi-root workspace', () => {
     assert.equal(folderRelative(rel, beta), 'sub/CMakeLists.txt');
   });
 
-  it('honours scan.exclude set in one folder’s .vscode/settings.json (D-27)', async () => {
-    const found = await vscode.workspace.findFiles('**/package.json', excludeGlob());
+  // beta/.vscode/settings.json excludes `ignored`; alpha has an `ignored/` folder too.
+  it('honours scan.exclude set in one folder’s .vscode/settings.json (D-27) — inside that folder only (TASK-083)', async () => {
+    const found = await workspaceScan().find('**/package.json');
     const rels = found.map((uri) => projectRelPath(uri)).sort();
-    assert.deepEqual(rels, ['alpha/package.json', 'beta/package.json']);
+    assert.deepEqual(rels, ['alpha/ignored/package.json', 'alpha/package.json', 'beta/package.json']);
+  });
+
+  it('the registry scan lists alpha’s ignored/ project and not beta’s', async () => {
+    const projects = await new AdapterRegistry([nodeAdapter]).scan();
+    assert.deepEqual(projects.map((p) => p.id).sort(), [
+      'node:alpha/ignored/package.json',
+      'node:alpha/package.json',
+      'node:beta/package.json',
+    ]);
+  });
+
+  it('a capped search (Doctor’s presence check) still finds a match', async () => {
+    const hits = await workspaceScan().find('**/package.json', 1);
+    assert.equal(hits.length, 1);
   });
 });

@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { mergeExcludePatterns, toExcludeGlob } from './scanExclude';
+import { planScan, type ScanPlan } from './scanExclude';
 
-// The workspace scan's exclusion glob, read from settings. Its own module so adapters
-// (VS's CMakeCache marker search) can share it without importing the registry, which
-// imports every adapter.
+// The workspace scan's searches, read from settings. Its own module so adapters (VS's
+// CMakeCache marker search) can share it without importing the registry, which imports
+// every adapter.
 
 /**
  * Build artifacts / VCS / tooling dirs never hold a source manifest we care about
@@ -14,8 +14,14 @@ import { mergeExcludePatterns, toExcludeGlob } from './scanExclude';
  */
 const BUILTIN_EXCLUDE_DIRS = ['target', 'node_modules', '.git', '.vscode-test'];
 
+/** Searches the workspace the way one scan does — see workspaceScan. */
+export interface WorkspaceScan {
+  /** Files matching `glob` (workspace-relative, as `findFiles` takes it), excluded per folder. */
+  find(glob: string, maxResults?: number): Promise<vscode.Uri[]>;
+}
+
 /**
- * The exclude pattern for one scan pass: the built-in directories plus whatever
+ * The searches for one scan pass: the built-in directories plus whatever
  * `devSwitcher.scan.exclude` adds (vendored trees, submodules, anything the user does not
  * want listed at all).
  *
@@ -29,27 +35,53 @@ const BUILTIN_EXCLUDE_DIRS = ['target', 'node_modules', '.git', '.vscode-test'];
  * all — VS Code only said so on hover. The setting also has to be declared
  * `scope: "resource"` in package.json, or VS Code refuses the folder level outright.
  *
- * The patterns are still unioned into one workspace-wide glob rather than confined to the
- * folder that declared them: the scan is a single `findFiles` across the workspace, so a
- * folder's exclusion applies everywhere. Stated in the setting description.
+ * A folder's own patterns apply inside that folder only (TASK-083 — until 1.6 they were
+ * unioned into the one workspace-wide search, so `ignored` set in folder B also hid
+ * folder A's `ignored/`). Folders that declare none share one search, so the common case
+ * costs what it always did (planScan).
  *
- * Computed once per scan, not per glob: the setting cannot change mid-pass, and a scan
- * asks once per adapter manifest glob.
+ * Settings are read once, here: they cannot change mid-pass, and a scan asks once per
+ * adapter manifest glob.
  */
-export function excludeGlob(): string {
-  const inspected = vscode.workspace
-    .getConfiguration('devSwitcher')
-    .inspect<string[]>('scan.exclude');
-  const folderLevels = (vscode.workspace.workspaceFolders ?? []).map(
+export function workspaceScan(): WorkspaceScan {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const inspected = vscode.workspace.getConfiguration('devSwitcher').inspect<string[]>('scan.exclude');
+  const folderLevels = folders.map(
     (folder) =>
-      vscode.workspace
-        .getConfiguration('devSwitcher', folder.uri)
-        .inspect<string[]>('scan.exclude')?.workspaceFolderValue,
+      vscode.workspace.getConfiguration('devSwitcher', folder.uri).inspect<string[]>('scan.exclude')
+        ?.workspaceFolderValue,
   );
-  const patterns = mergeExcludePatterns(
-    inspected?.globalValue,
-    inspected?.workspaceValue,
-    ...folderLevels,
-  );
-  return toExcludeGlob(BUILTIN_EXCLUDE_DIRS, patterns);
+  const plan = planScan(BUILTIN_EXCLUDE_DIRS, inspected?.globalValue, inspected?.workspaceValue, folderLevels);
+  return { find: (glob, maxResults) => findWithPlan(plan, folders, glob, maxResults) };
+}
+
+async function findWithPlan(
+  plan: ScanPlan,
+  folders: readonly vscode.WorkspaceFolder[],
+  glob: string,
+  maxResults: number | undefined,
+): Promise<vscode.Uri[]> {
+  const skipped = new Set(plan.shared.skipFolders.flatMap((i) => (folders[i] ? [folders[i].uri.toString()] : [])));
+  const inSkipped = (uri: vscode.Uri): boolean => {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    return folder !== undefined && skipped.has(folder.uri.toString());
+  };
+  const found: vscode.Uri[] = [];
+  // Every folder searched on its own → nothing is left for the shared search.
+  if (skipped.size < Math.max(folders.length, 1)) {
+    // A result cap would count files the skip then drops, so cap only an unfiltered search.
+    const shared = await vscode.workspace.findFiles(glob, plan.shared.exclude, skipped.size === 0 ? maxResults : undefined);
+    found.push(
+      ...(skipped.size === 0
+        ? shared
+        : shared.filter((uri) => !inSkipped(uri))),
+    );
+  }
+  for (const own of plan.own) {
+    const folder = folders[own.folder];
+    if (folder) {
+      found.push(...(await vscode.workspace.findFiles(new vscode.RelativePattern(folder, glob), own.exclude, maxResults)));
+    }
+  }
+  return maxResults === undefined ? found : found.slice(0, maxResults);
 }

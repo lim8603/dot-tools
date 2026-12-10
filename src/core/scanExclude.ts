@@ -98,3 +98,48 @@ export function toExcludeGlob(builtinDirs: readonly string[], patterns: readonly
   }
   return `{${[...builtinDirs.map((dir) => `**/${dir}/**`), ...patterns].join(',')}}`;
 }
+
+/**
+ * How one workspace scan searches (TASK-083, D-27a). A pattern a workspace folder declares
+ * in its own `.vscode/settings.json` applies inside that folder only:
+ *
+ * - `shared` is one workspace-wide search with the User + Workspace patterns. It skips
+ *   the results of `skipFolders`, which are searched on their own.
+ * - `own` are those folders — the ones whose folder level adds a pattern — each searched
+ *   inside itself with the shared patterns plus its own.
+ *
+ * So a workspace with no folder-level patterns (or a single folder, where the folder level
+ * IS the workspace's settings file) searches exactly as before: one pass, the same glob.
+ * The search count grows only by the folders that declare their own exclusions.
+ */
+export interface ScanPlan {
+  shared: { exclude: string; skipFolders: number[] };
+  own: { folder: number; exclude: string }[];
+}
+
+/**
+ * Plan a scan from the setting levels: User, Workspace, and one entry per workspace folder
+ * (its `workspaceFolderValue`, in folder order).
+ */
+export function planScan(
+  builtinDirs: readonly string[],
+  user: readonly string[] | undefined,
+  workspace: readonly string[] | undefined,
+  folderLevels: readonly (readonly string[] | undefined)[],
+): ScanPlan {
+  if (folderLevels.length <= 1) {
+    return { shared: { exclude: toExcludeGlob(builtinDirs, mergeExcludePatterns(user, workspace, ...folderLevels)), skipFolders: [] }, own: [] };
+  }
+  const shared = mergeExcludePatterns(user, workspace);
+  const own: ScanPlan['own'] = [];
+  folderLevels.forEach((level, folder) => {
+    const extra = mergeExcludePatterns(level).filter((p) => !shared.includes(p));
+    if (extra.length > 0) {
+      own.push({ folder, exclude: toExcludeGlob(builtinDirs, [...shared, ...extra]) });
+    }
+  });
+  return {
+    shared: { exclude: toExcludeGlob(builtinDirs, shared), skipFolders: own.map((o) => o.folder) },
+    own,
+  };
+}
