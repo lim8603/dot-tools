@@ -1,0 +1,2 @@
+# Trimmed CMakeCache.txt for tests - Ninja Multi-Config writes no VS files.
+CMAKE_GENERATOR:INTERNAL=Ninja Multi-Config

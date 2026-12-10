@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DevSwitcherError } from '../../core/errors';
-import { parseSolution } from './vsSolution';
+import { SolutionModel, parseSolution } from './vsSolution';
 
 /**
  * VsBridge — the MSBuild boundary layer for the Visual Studio adapter (MS-022, ADR-021).
@@ -80,39 +80,76 @@ function underMarker(rel: string, markerDirs: string[]): boolean {
   return markerDirs.some((marker) => marker === '' || dir === marker || dir.startsWith(`${marker}/`));
 }
 
-/**
- * A solution CMake wrote: every one has an ALL_BUILD project (the VS generator makes it for
- * each project() directory; CMAKE_SUPPRESS_REGENERATION drops ZERO_CHECK, never ALL_BUILD).
- */
-export function isCmakeGeneratedSolution(content: string, kind: 'sln' | 'slnx'): boolean {
-  return parseSolution(content, kind).members.some((m) => manifestStem(m.path).toLowerCase() === 'all_build');
+/** XML text without its `<!-- … -->` comments — what MSBuild actually reads (R76-01 · 03). */
+function withoutXmlComments(content: string): string {
+  return content.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+/** The generator a CMakeCache.txt records (`CMAKE_GENERATOR:INTERNAL=…`); undefined when absent. */
+export function cmakeCacheGenerator(cacheContent: string): string | undefined {
+  const m = /^CMAKE_GENERATOR:INTERNAL=(.*)$/m.exec(cacheContent);
+  return m ? m[1].trim() : undefined;
 }
 
 /**
- * A .vcxproj CMake wrote, read from its content: CMAKE_INTDIR (defined for every compiled
- * target), the regeneration stamp and ZERO_CHECK (utility targets, references to it), or a
- * rule file under CMakeFiles (custom/INSTALL targets, also with regeneration suppressed).
+ * Whether a CMake tree can hold generated VS files: its generator is a Visual Studio one.
+ * An unknown generator (unreadable cache, no line) counts as one — the content checks below
+ * still decide, so this only skips trees that cannot hold any (Ninja, Makefiles — R76-01).
+ */
+export function mayHoldGeneratedVsFiles(generator: string | undefined): boolean {
+  return generator === undefined || /^Visual Studio\b/i.test(generator);
+}
+
+/**
+ * A .vcxproj CMake wrote, read from what MSBuild reads (comments stripped):
+ * `<VCProjectUpgraderObjectName>NoUpgrade` — CMake writes it into every project of its VS
+ * generator, utility targets and custom targets included, regeneration suppressed or not
+ * (measured CMake 4.4.4, R76-02); Visual Studio never writes it. The older marks stay for
+ * other CMake versions: CMAKE_INTDIR (compiled targets), the regeneration stamp and
+ * ZERO_CHECK, rule files under CMakeFiles.
  */
 export function isCmakeGeneratedVcxproj(content: string): boolean {
-  return /CMAKE_INTDIR=|generate\.stamp|ZERO_CHECK|[\\/]CMakeFiles[\\/]/i.test(content);
+  return /<VCProjectUpgraderObjectName>\s*NoUpgrade\s*<|CMAKE_INTDIR=|generate\.stamp|ZERO_CHECK|[\\/]CMakeFiles[\\/]/i.test(
+    withoutXmlComments(content),
+  );
 }
 
-/** What filterGeneratedManifests kept, and the contents it had to read to decide. */
+/**
+ * The ALL_BUILD member of a solution, if it has one: every solution CMake's VS generator
+ * writes has it (one per project() directory; CMAKE_SUPPRESS_REGENERATION drops ZERO_CHECK,
+ * never ALL_BUILD). A name alone does not make a solution generated — see the filter.
+ */
+function allBuildMember(model: SolutionModel): string | undefined {
+  return model.members.find((m) => manifestStem(m.path).toLowerCase() === 'all_build')?.path;
+}
+
+/** A solution CMake wrote, by its ALL_BUILD member (name only — the filter also checks the
+ *  member's own content when it can read it). */
+export function isCmakeGeneratedSolution(content: string, kind: 'sln' | 'slnx'): boolean {
+  return allBuildMember(parseSolution(content, kind)) !== undefined;
+}
+
+/** What filterGeneratedManifests kept, and the contents it read of what it kept. */
 export interface GeneratedFilterResult {
   kept: string[];
-  /** rel → content for every manifest read while judging — callers reuse it. */
+  /** rel → content of kept manifests read while judging — callers reuse it. */
   contents: Map<string, string>;
 }
 
 /**
  * Drop the manifests CMake generated. `markerDirs` are the workspace-relative dirs holding a
- * CMakeCache.txt ('' = the workspace root itself). Only manifests at or below a marker are
- * judged, and by what they are, not where they are:
+ * CMakeCache.txt of a tree that can hold VS files ('' = the workspace root itself;
+ * mayHoldGeneratedVsFiles). Only manifests at or below a marker are judged, and by what they
+ * are, not where they are:
  *  - anything under a `CMakeFiles` directory (CMake's own scratch: compiler-id projects);
- *  - a solution with an ALL_BUILD project, and the .vcxproj it lists (dropped unread);
- *  - any other .vcxproj whose content carries CMake's marks (isCmakeGeneratedVcxproj).
+ *  - a solution whose ALL_BUILD member is CMake's (its content, when the scan found it;
+ *    its name alone when not), and the .vcxproj it lists — dropped unread;
+ *  - any other .vcxproj whose content carries CMake's marks (isCmakeGeneratedVcxproj), so
+ *    a generated tree whose solution the scan does not see is still recognized (R76-02).
  * Everything else — a hand-written solution in the tree, its hand-written projects — is
  * kept. A manifest that cannot be read is kept (the caller's own read skips it).
+ * A solution's reference finds the file of exactly that spelling first, and ignoring case
+ * only when that alone matches one file — the classification's rule (R30-08, R76-04).
  */
 export async function filterGeneratedManifests(
   rels: string[],
@@ -120,65 +157,109 @@ export async function filterGeneratedManifests(
   read: (rel: string) => Promise<string | undefined>,
   options: { ignoreCase?: boolean } = {},
 ): Promise<GeneratedFilterResult> {
-  const key = (rel: string): string => (options.ignoreCase ? rel.toLowerCase() : rel);
   const contents = new Map<string, string>();
   const dropped = new Set<string>();
   const judged = rels.filter((rel) => markerDirs.length > 0 && underMarker(rel, markerDirs));
+  const judgedVcx = judged.filter((rel) => /\.vcxproj$/i.test(rel));
+  const vcxByRel = new Set(judgedVcx);
+  const vcxByLower = new Map<string, string[]>();
+  for (const rel of judgedVcx) {
+    vcxByLower.set(rel.toLowerCase(), [...(vcxByLower.get(rel.toLowerCase()) ?? []), rel]);
+  }
+  const lookup = (rel: string): string | undefined => {
+    if (vcxByRel.has(rel)) {
+      return rel;
+    }
+    const same = options.ignoreCase ? vcxByLower.get(rel.toLowerCase()) : undefined;
+    return same?.length === 1 ? same[0] : undefined;
+  };
+  const readOnce = async (rel: string): Promise<string | undefined> => {
+    if (contents.has(rel)) {
+      return contents.get(rel);
+    }
+    const content = await read(rel);
+    if (content !== undefined) {
+      contents.set(rel, content);
+    }
+    return content;
+  };
+
   for (const rel of judged) {
     if (rel.split('/').some((part) => part.toLowerCase() === 'cmakefiles')) {
       dropped.add(rel);
     }
   }
-  const generatedMembers = new Set<string>();
   for (const rel of judged) {
     const kind = /\.sln$/i.test(rel) ? 'sln' : /\.slnx$/i.test(rel) ? 'slnx' : undefined;
     if (!kind || dropped.has(rel)) {
       continue;
     }
-    const content = await read(rel);
+    const content = await readOnce(rel);
     if (content === undefined) {
       continue;
     }
-    contents.set(rel, content);
-    if (isCmakeGeneratedSolution(content, kind)) {
-      dropped.add(rel);
-      for (const member of parseSolution(content, kind).members) {
-        generatedMembers.add(key(resolveSlnRef(rel, member.path)));
+    const model = parseSolution(content, kind);
+    const allBuildRef = allBuildMember(model);
+    if (allBuildRef === undefined) {
+      continue;
+    }
+    // A project merely named ALL_BUILD does not make a solution CMake's (R76-01): when the
+    // scan found that member, its own content decides.
+    const allBuild = lookup(resolveSlnRef(rel, allBuildRef));
+    const allBuildContent = allBuild === undefined ? undefined : await readOnce(allBuild);
+    if (allBuildContent !== undefined && !isCmakeGeneratedVcxproj(allBuildContent)) {
+      continue;
+    }
+    dropped.add(rel);
+    for (const member of model.members) {
+      const found = lookup(resolveSlnRef(rel, member.path));
+      if (found !== undefined) {
+        dropped.add(found);
       }
     }
   }
-  for (const rel of judged) {
-    if (!/\.vcxproj$/i.test(rel) || dropped.has(rel)) {
+  for (const rel of judgedVcx) {
+    if (dropped.has(rel)) {
       continue;
     }
-    if (generatedMembers.has(key(rel))) {
-      dropped.add(rel);
-      continue;
-    }
-    const content = await read(rel);
-    if (content === undefined) {
-      continue;
-    }
-    contents.set(rel, content);
-    if (isCmakeGeneratedVcxproj(content)) {
+    const content = await readOnce(rel);
+    if (content !== undefined && isCmakeGeneratedVcxproj(content)) {
       dropped.add(rel);
     }
+  }
+  for (const rel of dropped) {
+    contents.delete(rel); // only what the caller will use stays in memory
   }
   return { kept: rels.filter((rel) => !dropped.has(rel)), contents };
 }
 
+/** The solution macros, and what MSBuild sets each to when it builds a project with no
+ *  solution (measured, MSBuild 18 — R76-03). */
+const STANDALONE_SOLUTION_MACROS: ReadonlyArray<[name: string, standalone: string]> = [
+  ['SolutionDir', "the project's folder"],
+  ['SolutionName', '*Undefined*'],
+  ['SolutionPath', '*Undefined*'],
+  ['SolutionFileName', '*Undefined*'],
+  ['SolutionExt', '.sln'],
+];
+
+/** What MSBuild sets a solution macro to outside a solution (solutionMacrosIn's names). */
+export function standaloneMacroValue(name: string): string | undefined {
+  return STANDALONE_SOLUTION_MACROS.find(([n]) => n === name)?.[1];
+}
+
 /**
- * The solution macros a .vcxproj reads itself (`$(SolutionDir)` …), in first-use order.
- * MSBuild sets them only when it builds through a solution, so a project using them that
- * no solution lists builds with them missing (ADR-029 — warned, not blocked).
+ * The solution macros a .vcxproj reads itself (`$(SolutionDir)` …), in first-use order,
+ * XML comments skipped. MSBuild sets them from the solution only when it builds through
+ * one, so a project using them that no solution lists builds with other values (ADR-029 —
+ * warned, not blocked).
  */
-export function solutionMacrosIn(content: string): string[] {
+export function solutionMacrosIn(rawContent: string): string[] {
+  const content = withoutXmlComments(rawContent);
   const found: string[] = [];
   const re = /\$\(\s*(Solution(?:Dir|Name|Path|FileName|Ext))\s*\)/gi;
   for (let m = re.exec(content); m; m = re.exec(content)) {
-    const name = ['SolutionDir', 'SolutionName', 'SolutionPath', 'SolutionFileName', 'SolutionExt'].find(
-      (n) => n.toLowerCase() === m![1].toLowerCase(),
-    )!;
+    const name = STANDALONE_SOLUTION_MACROS.map(([n]) => n).find((n) => n.toLowerCase() === m![1].toLowerCase())!;
     if (!found.includes(name)) {
       found.push(name);
     }

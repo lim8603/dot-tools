@@ -586,3 +586,12 @@
 - 수정 후: 같은 시험 3 통과 — 실제 VS Code `findFiles` → `listProjects`에서 손 솔루션 · 멤버 유지, 생성물(ALL_BUILD · ZERO_CHECK · 타깃 3 · CMakeFiles 2) 제외, 멤버 빌드가 `acme.sln /t:app`로 실제 MSBuild 성공(솔루션 이름 속성 시트 import), 단독 프로젝트 경고 1회.
 - 전체: tsc · eslint 통과, unit 513, 통합 123 + 1 pending, 멀티루트 4(숨은 데스크톱).
 - 미확인: 회사 레포 실사용 재확인(Human) · CI(push 전).
+
+### EV-034 갱신 — 리뷰 #064 지적 R76-01~04 처리 (세션 #063, 2026-12-10)
+
+- 리뷰 #064(Codex)가 `a700923`에서 R76-01~04를 재현(실제 CMake 4.4.4 · Ninja Multi-Config · MSBuild 18). Master 「리뷰 받고 다 고치고 커밋 푸시 하자」 — 재리뷰 없이 처리(R68 · R74 선례).
+- 실측: 재구성 억제 트리의 ALL_BUILD · 명령 없는 사용자 정의 타깃에는 `NoUpgrade`만 있음. MSBuild 단독 `SolutionExt` = `.sln`, `SolutionFileName` = `*Undefined*`.
+- 새 시험: unit 8(억제 트리 · 이름만 ALL_BUILD · 주석 · 대소문자 · 제너레이터 · 매크로 값), 통합 `vsGeneratedTree` 첫 시험에 Ninja 트리(손 솔루션 유지) · 솔루션 없는 억제 트리(전부 제외) 추가.
+- 자체 발견: 첫 판 fixture가 `.gitignore`(`fixtures/**/build/`) 대상 — `fixtures/vs-generated/`로 옮겨 추적.
+- 전체: tsc · eslint 통과, unit 521, 통합 123 + 1 pending, 멀티루트 4(숨은 데스크톱).
+- 미확인: CI(push 뒤 확인) · 회사 레포 재확인(Human) · CMake 3.x 바이너리 · VS 2022 생성물(리뷰도 미확인).

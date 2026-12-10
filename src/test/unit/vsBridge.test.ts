@@ -9,10 +9,13 @@ import {
   describePropertyLine,
   describeVcxprojType,
   filterGeneratedManifests,
+  cmakeCacheGenerator,
   isCmakeGeneratedSolution,
   isCmakeGeneratedVcxproj,
   isLibraryVcxproj,
+  mayHoldGeneratedVsFiles,
   solutionMacrosIn,
+  standaloneMacroValue,
   manifestStem,
   msbuildArgv,
   msbuildBuildArgs,
@@ -111,8 +114,9 @@ describe('normalizeRelPath / resolveSlnRef', () => {
 });
 
 describe('filterGeneratedManifests (CMakeCache marker, ADR-021 · ADR-029)', () => {
-  // The real output of CMake's VS generator (CMake 4.4, VS 18), checked in as a fixture.
-  const NESTED = join(process.cwd(), 'src', 'test', 'fixtures', 'cmake', 'nested', 'build');
+  // The real output of CMake's VS generator (CMake 4.4.4, VS 18), tracked in fixtures/vs-generated.
+  const GEN = join(process.cwd(), 'src', 'test', 'fixtures', 'vs-generated');
+  const NESTED = join(GEN, 'default');
   const GENERATED = [
     'nested-demo.slnx',
     'ALL_BUILD.vcxproj',
@@ -172,9 +176,71 @@ describe('filterGeneratedManifests (CMakeCache marker, ADR-021 · ADR-029)', () 
   it('drops a whole generated tree, members of the generated solution unread', async () => {
     const files = fixtureFiles('cmake/nested/build/');
     const { read, asked } = reader(files);
-    const { kept } = await filterGeneratedManifests([...files.keys()], ['cmake/nested/build'], read);
+    const { kept, contents } = await filterGeneratedManifests([...files.keys()], ['cmake/nested/build'], read);
     assert.deepEqual(kept, []);
-    assert.deepEqual(asked, ['cmake/nested/build/nested-demo.slnx'], 'only the solution is read');
+    assert.deepEqual(
+      asked,
+      ['cmake/nested/build/nested-demo.slnx', 'cmake/nested/build/ALL_BUILD.vcxproj'],
+      'only the solution and its ALL_BUILD are read',
+    );
+    assert.equal(contents.size, 0, 'nothing dropped is kept in memory');
+  });
+
+  it('R76-02: a regeneration-suppressed tree is dropped even when its solution is not scanned', async () => {
+    // ALL_BUILD and a command-less custom target carry only <VCProjectUpgraderObjectName>NoUpgrade.
+    const suppressed = ['ALL_BUILD.vcxproj', 'empty.vcxproj', 'app.vcxproj'];
+    const files = new Map(suppressed.map((f) => [`b/${f}`, readFileSync(join(GEN, 'suppressed', f), 'utf8')]));
+    files.set('b/hand/tool.vcxproj', VCXPROJ_EXE);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read);
+    assert.deepEqual(kept, ['b/hand/tool.vcxproj']);
+  });
+
+  it('R76-02: with its solution scanned the suppressed tree goes too', async () => {
+    const files = new Map(
+      ['Sample.slnx', 'ALL_BUILD.vcxproj', 'empty.vcxproj', 'app.vcxproj'].map((f) => [
+        `b/${f}`,
+        readFileSync(join(GEN, 'suppressed', f), 'utf8'),
+      ]),
+    );
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read);
+    assert.deepEqual(kept, []);
+  });
+
+  it('R76-01: a hand project merely named ALL_BUILD does not make its solution generated', async () => {
+    const sln = SLN.replace('"mathlib", "mathlib\\mathlib.vcxproj"', '"ALL_BUILD", "ALL_BUILD.vcxproj"');
+    const files = new Map([
+      ['b/x.sln', sln],
+      ['b/ALL_BUILD.vcxproj', VCXPROJ_EXE],
+      ['b/app/app.vcxproj', VCXPROJ_EXE],
+    ]);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read);
+    assert.deepEqual(kept, ['b/x.sln', 'b/ALL_BUILD.vcxproj', 'b/app/app.vcxproj']);
+  });
+
+  it('R76-01: CMake words inside an XML comment are not CMake output', async () => {
+    const commented = VCXPROJ_EXE.replace(
+      '<ItemGroup Label="ProjectConfigurations">',
+      '<!-- depends on ZERO_CHECK; CMAKE_INTDIR=Debug; <VCProjectUpgraderObjectName>NoUpgrade</VCProjectUpgraderObjectName> -->\n  <ItemGroup Label="ProjectConfigurations">',
+    );
+    assert.equal(isCmakeGeneratedVcxproj(commented), false);
+    const { kept } = await filterGeneratedManifests(['b/a.vcxproj'], ['b'], async () => commented);
+    assert.deepEqual(kept, ['b/a.vcxproj']);
+  });
+
+  it('R76-04: a reference finds its exact spelling first; a differently cased file stays', async () => {
+    // A case-sensitive Windows folder holding App.vcxproj (listed by the generated solution)
+    // and app.vcxproj (a separate hand project).
+    const gen = SLN.replace('"app", "app\\app.vcxproj"', '"App", "App.vcxproj"').replace(
+      '"mathlib", "mathlib\\mathlib.vcxproj"',
+      '"ALL_BUILD", "ALL_BUILD.vcxproj"',
+    );
+    const files = new Map([
+      ['b/x.sln', gen],
+      ['b/App.vcxproj', VCXPROJ_EXE],
+      ['b/app.vcxproj', VCXPROJ_EXE],
+    ]);
+    const { kept } = await filterGeneratedManifests([...files.keys()], ['b'], reader(files).read, { ignoreCase: true });
+    assert.deepEqual(kept, ['b/app.vcxproj']);
   });
 
   it('recognizes generated projects by content when no generated solution lists them', async () => {
@@ -245,6 +311,25 @@ describe('isCmakeGeneratedVcxproj / isCmakeGeneratedSolution / solutionMacrosIn 
       '<OutDir>$(solutiondir)bin\\</OutDir><X>$( SolutionPath )</X>';
     assert.deepEqual(solutionMacrosIn(content), ['SolutionDir', 'SolutionName', 'SolutionPath']);
     assert.deepEqual(solutionMacrosIn(VCXPROJ_EXE), []);
+  });
+  it('R76-03: a macro only in an XML comment is not a use', () => {
+    assert.deepEqual(solutionMacrosIn('<!-- $(SolutionName) --><OutDir>$(SolutionExt)</OutDir>'), ['SolutionExt']);
+  });
+  it('R76-03: the standalone values are what MSBuild 18 sets (SolutionExt = .sln)', () => {
+    assert.equal(standaloneMacroValue('SolutionDir'), "the project's folder");
+    assert.equal(standaloneMacroValue('SolutionExt'), '.sln');
+    for (const name of ['SolutionName', 'SolutionPath', 'SolutionFileName']) {
+      assert.equal(standaloneMacroValue(name), '*Undefined*');
+    }
+  });
+  it('R76-01: only a Visual Studio generator tree can hold generated VS files', () => {
+    const vs = readFileSync(join(process.cwd(), 'src', 'test', 'fixtures', 'vs-generated', 'default', 'CMakeCache.txt'), 'utf8');
+    const ninja = readFileSync(join(process.cwd(), 'src', 'test', 'fixtures', 'vs-generated', 'ninja-CMakeCache.txt'), 'utf8');
+    assert.equal(cmakeCacheGenerator(vs), 'Visual Studio 18 2026');
+    assert.equal(cmakeCacheGenerator(ninja), 'Ninja Multi-Config');
+    assert.equal(mayHoldGeneratedVsFiles(cmakeCacheGenerator(vs)), true);
+    assert.equal(mayHoldGeneratedVsFiles(cmakeCacheGenerator(ninja)), false);
+    assert.equal(mayHoldGeneratedVsFiles(undefined), true, 'unknown: let the content decide');
   });
 });
 

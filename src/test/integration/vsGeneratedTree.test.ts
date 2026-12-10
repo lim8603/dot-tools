@@ -65,9 +65,12 @@ const APP_MAIN = `static_assert(APP_VERSION + 0 == 7, "solution property sheet w
 int main() { return 0; }
 `;
 
-// What CMake's VS generator wrote into the fixture's build tree (CMake 4.4, VS 18).
+// What CMake's VS generator wrote (CMake 4.4.4, VS 18), tracked in fixtures/vs-generated.
 // out/test/integration → the repository's src/test/fixtures (the host's cwd is VS Code's own).
-const NESTED = join(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'cmake', 'nested', 'build');
+const GEN = join(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'vs-generated');
+const NESTED = join(GEN, 'default');
+// Regeneration suppressed: ALL_BUILD and a command-less custom target carry only NoUpgrade.
+const SUPPRESSED = ['ALL_BUILD.vcxproj', 'empty.vcxproj', 'app.vcxproj'];
 const GENERATED = [
   'CMakeCache.txt',
   'nested-demo.slnx',
@@ -165,6 +168,21 @@ describe('VS manifests under a CMake build tree are judged by content (ADR-029)'
       vcxproj('{C8800000-0000-0000-0000-000000000002}', '  <PropertyGroup><OutDir>$(SolutionDir)out\\</OutDir></PropertyGroup>'),
     );
     writeFileSync(join(root, 'lone', 'main.cpp'), 'int main() { return 0; }\n');
+    // R76-02: a generated tree whose solution the scan does not see (only its projects).
+    mkdirSync(join(root, 'sup'));
+    copyFileSync(join(NESTED, 'CMakeCache.txt'), join(root, 'sup', 'CMakeCache.txt'));
+    for (const file of SUPPRESSED) {
+      copyFileSync(join(GEN, 'suppressed', file), join(root, 'sup', file));
+    }
+    // R76-01: a Ninja tree holds no generated VS files — a hand solution whose hand project
+    // happens to be called ALL_BUILD stays.
+    mkdirSync(join(root, 'ninja'));
+    copyFileSync(join(GEN, 'ninja-CMakeCache.txt'), join(root, 'ninja', 'CMakeCache.txt'));
+    writeFileSync(
+      join(root, 'ninja', 'tools.sln'),
+      SLN.replace('"app", "..\\..\\app\\app.vcxproj"', '"ALL_BUILD", "ALL_BUILD.vcxproj"'),
+    );
+    writeFileSync(join(root, 'ninja', 'ALL_BUILD.vcxproj'), vcxproj('{C8800000-0000-0000-0000-000000000003}', ''));
 
     vsAdapter.invalidateCache?.();
     const manifests = await vscode.workspace.findFiles(`${rel}/**/*.{sln,slnx,vcxproj}`);
@@ -180,7 +198,13 @@ describe('VS manifests under a CMake build tree are judged by content (ADR-029)'
 
   it('keeps the hand-written solution and its member; drops what CMake generated', () => {
     const ids = projects.map((p) => p.id).sort();
-    assert.deepEqual(ids, [`vs:${rel}/app/app.vcxproj`, `vs:${rel}/build/vs12/acme.sln`, `vs:${rel}/lone/lone.vcxproj`]);
+    assert.deepEqual(ids, [
+      `vs:${rel}/app/app.vcxproj`,
+      `vs:${rel}/build/vs12/acme.sln`,
+      `vs:${rel}/lone/lone.vcxproj`,
+      `vs:${rel}/ninja/ALL_BUILD.vcxproj`,
+      `vs:${rel}/ninja/tools.sln`,
+    ]);
     const app = projects.find((p) => p.id === `vs:${rel}/app/app.vcxproj`);
     assert.equal(app?.parentId, `vs:${rel}/build/vs12/acme.sln`, 'the member belongs to its solution');
   });
@@ -206,8 +230,8 @@ describe('VS manifests under a CMake build tree are judged by content (ADR-029)'
     const lone = projects.find((p) => p.id === `vs:${rel}/lone/lone.vcxproj`)!;
     const first = await warningsDuring(() => vsAdapter.prepareInvocation!(lone, sel(lone.id), config));
     assert.equal(first.length, 1, first.join('\n'));
-    assert.match(first[0], /'lone' uses \$\(SolutionDir\), but no solution in the workspace lists it/);
-    assert.match(first[0], /\$\(SolutionDir\) to the project's folder/);
+    assert.match(first[0], /'lone' uses solution macros, but no solution in the workspace lists it/);
+    assert.match(first[0], /MSBuild sets \$\(SolutionDir\) = the project's folder\./);
     const again = await warningsDuring(() => vsAdapter.prepareInvocation!(lone, sel(lone.id), config));
     assert.deepEqual(again, [], 'once per session');
   });

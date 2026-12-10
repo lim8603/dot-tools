@@ -1,0 +1,3 @@
+# Trimmed CMakeCache.txt for tests - generator lines only (CMake 4.4.4).
+CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026
+CMAKE_GENERATOR_PLATFORM:INTERNAL=

@@ -19,12 +19,14 @@ import {
   VsBridge,
   VsManifestEntry,
   classifyVsManifests,
+  cmakeCacheGenerator,
   describePropertyLine,
   describeVcxprojType,
   effectiveConfiguration,
   filterGeneratedManifests,
   invalidMsbuildProperties,
   manifestStem,
+  mayHoldGeneratedVsFiles,
   memberUserProperties,
   msbuildArgv,
   msbuildBuildArgs,
@@ -35,6 +37,7 @@ import {
   solutionContextProperties,
   solutionMacrosIn,
   solutionProperties,
+  standaloneMacroValue,
   userMsbuildProperties,
 } from './vsBridge';
 import {
@@ -356,9 +359,9 @@ function fallbackReason(project: ProjectInfo, ctx: MemberContext | undefined): s
 /**
  * Why a .vcxproj that no solution lists may not build the way Visual Studio builds it
  * (ADR-029): it reads solution macros itself, and outside a solution MSBuild sets
- * `$(SolutionDir)` to the project's own folder and `$(SolutionName)` / `$(SolutionPath)` …
- * to `*Undefined*` (measured, MSBuild 18) — imports named after the solution are skipped,
- * paths built from it point elsewhere. Warned, not blocked: some projects mean it.
+ * `$(SolutionDir)` to the project's own folder, `$(SolutionExt)` to `.sln` and the others to
+ * `*Undefined*` (measured, MSBuild 18 — R76-03) — imports named after the solution are
+ * skipped, paths built from it point elsewhere. Warned, not blocked: some projects mean it.
  */
 async function standaloneReason(project: ProjectInfo): Promise<string | undefined> {
   if (isSolution(project) || solutionPathOf(project)) {
@@ -368,11 +371,11 @@ async function standaloneReason(project: ProjectInfo): Promise<string | undefine
   if (macros.length === 0) {
     return undefined;
   }
+  const values = macros.map((m) => `$(${m}) = ${standaloneMacroValue(m)}`).join(', ');
   return (
-    `'${project.name}' uses ${macros.map((m) => `$(${m})`).join(', ')}, but no solution in the workspace ` +
-    `lists it — it builds on its own, where MSBuild sets $(SolutionDir) to the project's folder and the ` +
-    `other solution macros to *Undefined*. If it belongs to a .sln, open a folder that holds both and check ` +
-    `that devSwitcher.scan.exclude does not hide the solution.`
+    `'${project.name}' uses solution macros, but no solution in the workspace lists it — it builds on ` +
+    `its own, where MSBuild sets ${values}. If it belongs to a .sln, open a folder that holds both and ` +
+    `check that devSwitcher.scan.exclude does not hide the solution.`
   );
 }
 
@@ -620,7 +623,16 @@ export const vsAdapter: LanguageAdapter = {
     // Same exclusions as the scan: a marker can only matter below a folder the scan reads,
     // and skipping node_modules / target / user-excluded trees keeps this per-refresh
     // search from walking them (R-5).
-    const markers = await vscode.workspace.findFiles('**/CMakeCache.txt', excludeGlob());
+    const found = await vscode.workspace.findFiles('**/CMakeCache.txt', excludeGlob());
+    // Only trees a Visual Studio generator wrote can hold generated VS files (R76-01): a
+    // Ninja or Makefile tree's hand-written solutions are not judged at all.
+    const markers: vscode.Uri[] = [];
+    for (const uri of found) {
+      const cache = await readManifest(uri);
+      if (mayHoldGeneratedVsFiles(cache === undefined ? undefined : cmakeCacheGenerator(cache))) {
+        markers.push(uri);
+      }
+    }
     const markerDirs = markers.map((uri) => {
       const rel = projectRelPath(uri); // folder-prefixed in multi-root (ADR-025)
       const idx = rel.lastIndexOf('/');
